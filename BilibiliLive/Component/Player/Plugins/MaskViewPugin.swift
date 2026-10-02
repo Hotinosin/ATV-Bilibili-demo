@@ -23,6 +23,10 @@ class MaskViewPugin: NSObject, CommonPlayerPlugin {
         self.maskProvider = maskProvider
     }
 
+    isolated deinit {
+        cleanUp()
+    }
+
     func playerDidChange(player: AVPlayer) {
         cleanUp()
         observedPlayer = player
@@ -34,11 +38,13 @@ class MaskViewPugin: NSObject, CommonPlayerPlugin {
         let timePerFrame = CMTime(value: 1, timescale: CMTimeScale(maskProvider.preferFPS()))
         observer = player.addPeriodicTimeObserver(forInterval: timePerFrame, queue: .main) {
             [weak self, weak player] time in
-            guard let self, let player, observedPlayer === player, let maskView, !maskView.isHidden else { return }
-            maskProvider.getMask(for: time, frame: maskView.frame) {
-                [weak self, weak player, weak maskView] maskLayer in
-                guard let player, self?.observedPlayer === player else { return }
-                maskView?.layer.mask = maskLayer
+            MainActor.assumeIsolated {
+                guard let self, let player, self.observedPlayer === player, let maskView = self.maskView, !maskView.isHidden else { return }
+                self.maskProvider.getMask(for: time, frame: maskView.frame) {
+                    [weak self, weak player, weak maskView] maskLayer in
+                    guard let player, self?.observedPlayer === player else { return }
+                    maskView?.layer.mask = maskLayer
+                }
             }
         }
     }

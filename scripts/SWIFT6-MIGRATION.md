@@ -64,6 +64,8 @@
 
 - Stage 17 playback logging timer: its native main-run-loop callback explicitly enters MainActor before reading player diagnostics. The extracted production start/stop implementation passes Swift 6 runtime checks for main-thread ticks, duplicate-start guard and no ticks after stop. Release complete-check build passed; mask-worker ownership remains pending and was not declared thread-safe merely to suppress diagnostics.
 
+- Stage 18 mask UI boundary: getMask and its Sendable completion explicitly belong to MainActor in the protocol and both providers. The plugin's guaranteed main-queue periodic observer enters MainActor, and isolated deinit calls the existing cleanup path to remove its observer/output and stop the provider. Release complete-check build and all 20 checks passed. The actual plugin/common protocol compile under Swift 6 with native tvOS frameworks and a test settings publisher; a native tvOS Simulator AVPlayer harness verifies player replacement, provider stop and mask removal on release. Provider internals, including Vision worker captures and network mask tasks, still have diagnostics and are not yet migrated.
+
 ## Remaining
 
 - Other mutable state in filtering/network workers.

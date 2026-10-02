@@ -29,7 +29,8 @@ class VMaskProvider: MaskProvider {
     lazy var layer = CALayer()
     lazy var maskLayer = CALayer()
 
-    func getMask(for time: CMTime, frame: CGRect, onGet: @escaping (CALayer) -> Void) {
+    @MainActor
+    func getMask(for time: CMTime, frame: CGRect, onGet: @escaping @MainActor @Sendable (CALayer) -> Void) {
         guard !processing else {
             Logger.debug("drop frame")
             return

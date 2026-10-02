@@ -142,7 +142,8 @@ class BMaskProvider: MaskProvider {
         sortMaskFrames()
     }
 
-    func getMask(for time: CMTime, frame: CGRect, onGet: (CALayer) -> Void) {
+    @MainActor
+    func getMask(for time: CMTime, frame: CGRect, onGet: @escaping @MainActor @Sendable (CALayer) -> Void) {
         let time = time.seconds + 0.1
         guard time.isFinite, time >= 0, time * 1000 <= Double(UInt32.max) else { return }
         guard time != lastTime else { return }

@@ -129,7 +129,7 @@ enum WebRequest {
                             headers: [String: String]? = nil,
                             noCookie: Bool = false,
                             cancellation: RequestCancellation? = nil,
-                            complete: ((Result<Data, RequestError>) -> Void)? = nil)
+                            complete: (@Sendable (Result<Data, RequestError>) -> Void)? = nil)
     {
         var parameters = parameters
         if method != .get {
@@ -152,15 +152,14 @@ enum WebRequest {
             afheaders.add(HTTPHeader(name: "Referer", value: Keys.referer))
         }
 
-        var session = Session.default
+        let session = noCookie ? NoCookieSession.session : Session.default
         if noCookie {
-            session = NoCookieSession.session
             session.sessionConfiguration.httpShouldSetCookies = false
         }
         session.sessionConfiguration.timeoutIntervalForResource = 10
         session.sessionConfiguration.timeoutIntervalForRequest = 10
 
-        let completionHandler: (AFDataResponse<Data>) -> Void = { response in
+        let completionHandler: @Sendable (AFDataResponse<Data>) -> Void = { response in
             cancellation?.finish()
             guard cancellation?.isCancelled != true else {
                 complete?(.failure(.networkFail))
@@ -175,6 +174,17 @@ enum WebRequest {
             }
         }
 
+        let requestHeaders = afheaders
+        let unsignedRequest: URLRequest
+        do {
+            unsignedRequest = try URLEncoding.default.encode(
+                URLRequest(url: url, method: method, headers: requestHeaders), with: parameters
+            )
+        } catch {
+            cancellation?.finish()
+            complete?(.failure(.networkFail))
+            return
+        }
         addWbiSign(method: method, url: url, parameters: parameters) { wbiSign in
             guard cancellation?.isCancelled != true else {
                 complete?(.failure(.networkFail))
@@ -185,14 +195,10 @@ enum WebRequest {
                 request = session.request(wbiSign,
                                 method: method,
                                 encoding: URLEncoding.default,
-                                headers: afheaders)
+                                headers: requestHeaders)
                     .responseData(completionHandler: completionHandler)
             } else {
-                request = session.request(url,
-                                method: method,
-                                parameters: parameters,
-                                encoding: URLEncoding.default,
-                                headers: afheaders)
+                request = session.request(unsignedRequest)
                     .responseData(completionHandler: completionHandler)
             }
             cancellation?.install { request.cancel() }
@@ -206,33 +212,36 @@ enum WebRequest {
                             dataObj: String = "data",
                             noCookie: Bool = false,
                             cancellation: RequestCancellation? = nil,
-                            complete: ((Result<JSON, RequestError>) -> Void)? = nil)
+                            complete: (@MainActor @Sendable (Result<JSON, RequestError>) -> Void)? = nil)
     {
+        let requestDescription = String(describing: url)
         requestData(method: method, url: url, parameters: parameters, headers: headers, noCookie: noCookie, cancellation: cancellation) { response in
-            switch response {
-            case let .success(data):
-                let json = JSON(data)
-                let errorCode = json["code"].intValue
-                if errorCode != 0 {
-                    let message = json["message"].stringValue
-                    print(errorCode, message)
+            MainActor.callSafely {
+                switch response {
+                case let .success(data):
+                    let json = JSON(data)
+                    let errorCode = json["code"].intValue
+                    if errorCode != 0 {
+                        let message = json["message"].stringValue
+                        print(errorCode, message)
 
-                    // Handle captcha validation error (-352)
-                    if errorCode == -352 {
-                        Logger.warn("WbiSign error (code=-352), clearing cache. URL: \(url)")
-                        WbiKeysCache.shared.clear()
+                        // Handle captcha validation error (-352)
+                        if errorCode == -352 {
+                            Logger.warn("WbiSign error (code=-352), clearing cache. URL: \(requestDescription)")
+                            WbiKeysCache.shared.clear()
+                        }
+
+                        complete?(.failure(.statusFail(code: errorCode, message: message)))
+                        return
                     }
-
-                    complete?(.failure(.statusFail(code: errorCode, message: message)))
-                    return
+                    let dataj = json[dataObj]
+                    #if DEBUG
+                        print("\(requestDescription) response: \(json)")
+                    #endif
+                    complete?(.success(dataj))
+                case let .failure(err):
+                    complete?(.failure(err))
                 }
-                let dataj = json[dataObj]
-                #if DEBUG
-                    print("\(url) response: \(json)")
-                #endif
-                complete?(.success(dataj))
-            case let .failure(err):
-                complete?(.failure(err))
             }
         }
     }
@@ -245,7 +254,7 @@ enum WebRequest {
                                       dataObj: String = "data",
                                       noCookie: Bool = false,
                                       cancellation: RequestCancellation? = nil,
-                                      complete: ((Result<T, RequestError>) -> Void)?)
+                                      complete: (@MainActor @Sendable (Result<T, RequestError>) -> Void)?)
     {
         requestJSON(method: method, url: url, parameters: parameters, headers: headers, dataObj: dataObj, noCookie: noCookie, cancellation: cancellation) { response in
             switch response {
@@ -278,7 +287,7 @@ enum WebRequest {
                                                     headers: [String: String]? = nil,
                                                     noCookie: Bool = false,
                                                     cancellation: RequestCancellation? = nil,
-                                                    complete: ((Result<T, RequestError>) -> Void)? = nil)
+                                                    complete: (@Sendable (Result<T, RequestError>) -> Void)? = nil)
     {
         requestData(method: method, url: url, parameters: parameters, headers: headers, noCookie: noCookie, cancellation: cancellation) { response in
             switch response {
@@ -527,15 +536,16 @@ extension WebRequest {
         }
     }
 
-    static func requestTodayCoins(complete: ((Int) -> Void)?) {
+    static func requestTodayCoins(complete: (@MainActor @Sendable (Int) -> Void)?) {
         requestData(url: "https://www.bilibili.com/plus/account/exp.php") {
             response in
             switch response {
             case let .success(data):
                 let json = JSON(data)
-                complete?(json["number"].intValue)
+                let count = json["number"].intValue
+                MainActor.callSafely { complete?(count) }
             case .failure:
-                complete?(0)
+                MainActor.callSafely { complete?(0) }
             }
         }
     }

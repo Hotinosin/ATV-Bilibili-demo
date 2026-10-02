@@ -15,7 +15,7 @@ extension WebRequest {
     static func addWbiSign(method: HTTPMethod = .get,
                            url: URLConvertible,
                            parameters: Parameters = [:],
-                           onComplete: @escaping (String?) -> Void)
+                           onComplete: @escaping @Sendable (String?) -> Void)
     {
         do {
             let urlObj = try url.asURL()
@@ -43,7 +43,7 @@ extension WebRequest {
     }
 
     // https://github.com/SocialSisterYi/bilibili-API-collect/blob/master/docs/misc/sign/wbi.md#Swift
-    private static func biliWbiSign(param: String, completion: @escaping (String?) -> Void) {
+    private static func biliWbiSign(param: String, completion: @escaping @Sendable (String?) -> Void) {
         // WebId Cache
         final class WebIdCache: Sendable {
             private let storage = Mutex<String?>(nil)
@@ -55,7 +55,7 @@ extension WebRequest {
             static let shared = WebIdCache()
         }
 
-        func getWebId(needRefresh: Bool = false, completion: @escaping (String?) -> Void) {
+        @Sendable func getWebId(needRefresh: Bool = false, completion: @escaping @Sendable (String?) -> Void) {
             if let cached = WebIdCache.shared.webId, !needRefresh {
                 completion(cached)
                 return
@@ -108,7 +108,7 @@ extension WebRequest {
             task.resume()
         }
 
-        func getMixinKey(orig: String) -> String {
+        @Sendable func getMixinKey(orig: String) -> String {
             let mixinKeyEncTab = [
                 46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49,
                 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40,
@@ -118,7 +118,7 @@ extension WebRequest {
             return String(mixinKeyEncTab.map { orig[orig.index(orig.startIndex, offsetBy: $0)] }.prefix(32))
         }
 
-        func encWbi(params: [String: Any], imgKey: String, subKey: String) -> [String: Any] {
+        @Sendable func encWbi(params: [String: Any], imgKey: String, subKey: String) -> [String: Any] {
             var params = params
             let mixinKey = getMixinKey(orig: imgKey + subKey)
             let currTime = Int(Date().timeIntervalSince1970)
@@ -140,7 +140,7 @@ extension WebRequest {
             return params
         }
 
-        func getWbiKeys(completion: @escaping (Result<(imgKey: String, subKey: String, refresh: Bool), Error>) -> Void) {
+        @Sendable func getWbiKeys(completion: @escaping @Sendable (Result<(imgKey: String, subKey: String, refresh: Bool), Error>) -> Void) {
             let cached = WbiKeysCache.shared.snapshot
             if let imgKey = cached.imgKey,
                let subKey = cached.subKey,
@@ -173,7 +173,7 @@ extension WebRequest {
             }
         }
 
-        func calculateMD5(string: String) -> String {
+        @Sendable func calculateMD5(string: String) -> String {
             let messageData = string.data(using: .utf8)!
             let digestData = Insecure.MD5.hash(data: messageData)
             let digestHex = String(digestData.map { String(format: "%02hhx", $0) }.joined().prefix(32))

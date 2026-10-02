@@ -9,6 +9,7 @@ import AVKit
 import Combine
 import Foundation
 import UIKit
+import SwiftUI
 
 import Alamofire
 import Kingfisher
@@ -29,37 +30,6 @@ private struct EpisodeCardData: DisplayData {
     let title: String
     let pic: URL?
     let ownerName = ""
-}
-
-final class SeasonFilterButton: UIButton {
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        titleLabel?.font = .systemFont(ofSize: 26, weight: .semibold)
-        updateAppearance()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override var intrinsicContentSize: CGSize {
-        let size = super.intrinsicContentSize
-        return CGSize(width: size.width + 36, height: max(size.height + 14, 58))
-    }
-
-    override var isSelected: Bool {
-        didSet { updateAppearance() }
-    }
-
-    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
-        super.didUpdateFocus(in: context, with: coordinator)
-        coordinator.addCoordinatedAnimations { self.updateAppearance() }
-    }
-
-    private func updateAppearance() {
-        setTitleColor(isFocused ? .black : .white, for: .normal)
-        backgroundColor = isFocused ? .white : (isSelected ? UIColor.white.withAlphaComponent(0.25) : UIColor.white.withAlphaComponent(0.08))
-        layer.cornerRadius = 29
-    }
 }
 
 class VideoDetailViewController: UIViewController {
@@ -234,8 +204,10 @@ class VideoDetailViewController: UIViewController {
     private var pages = [VideoPage]()
     private var seasons = [BangumiInfo.Season]()
     private let seasonView = UIView()
-    private let seasonRow = UIStackView()
-    private var seasonButtons = [Int: SeasonFilterButton]()
+    private let seasonState = SeasonSelectionState()
+    private lazy var seasonHost = UIHostingController(rootView: SeasonSelectionView(state: seasonState) { [weak self] id in
+        self?.selectSeason(id)
+    })
     private var episodeCovers = [Int: URL]()
     private var displayedReplies = [Replys.Reply]()
     private var subTitles: [SubtitleData]?
@@ -460,57 +432,22 @@ class VideoDetailViewController: UIViewController {
         stack.insertArrangedSubview(seasonView, at: index)
         seasonView.isHidden = true
         seasonView.snp.makeConstraints { make in make.height.equalTo(92) }
-        let label = UILabel()
-        label.text = "季"
-        label.textColor = .white
-        label.font = .systemFont(ofSize: 34, weight: .medium)
-        seasonView.addSubview(label)
-        label.snp.makeConstraints { make in
+        addChild(seasonHost)
+        seasonHost.safeAreaRegions = []
+        seasonHost.view.backgroundColor = .clear
+        seasonView.addSubview(seasonHost.view)
+        seasonHost.view.snp.makeConstraints { make in
             make.centerY.equalToSuperview()
             make.leading.equalToSuperview().offset(88)
-        }
-        let scrollView = UIScrollView()
-        scrollView.showsHorizontalScrollIndicator = false
-        seasonView.addSubview(scrollView)
-        scrollView.snp.makeConstraints { make in
-            make.centerY.equalToSuperview()
-            make.leading.equalTo(label.snp.trailing).offset(24)
             make.trailing.equalToSuperview()
             make.height.equalTo(68)
         }
-        seasonRow.axis = .horizontal
-        seasonRow.alignment = .center
-        seasonRow.spacing = 18
-        scrollView.addSubview(seasonRow)
-        seasonRow.snp.makeConstraints { make in
-            make.edges.equalTo(scrollView.contentLayoutGuide)
-            make.height.equalTo(scrollView.frameLayoutGuide)
-        }
+        seasonHost.didMove(toParent: self)
     }
 
     private func updateSeasonView() {
         seasonView.isHidden = seasons.count < 2
-        guard seasons.count > 1 else { return }
-        let ordered = seasons
-        if seasonButtons.count != ordered.count || ordered.contains(where: { seasonButtons[$0.season_id] == nil }) {
-            seasonRow.arrangedSubviews.forEach {
-                seasonRow.removeArrangedSubview($0)
-                $0.removeFromSuperview()
-            }
-            seasonButtons.removeAll()
-            for season in ordered {
-                let button = SeasonFilterButton()
-                button.setTitle(season.season_title ?? "季 \(season.season_id)", for: .normal)
-                button.addAction(UIAction { [weak self] _ in
-                    self?.selectSeason(season.season_id)
-                }, for: .primaryActionTriggered)
-                seasonRow.addArrangedSubview(button)
-                seasonButtons[season.season_id] = button
-            }
-        }
-        for (id, button) in seasonButtons {
-            button.isSelected = id == seasonId
-        }
+        seasonState.update(seasons, selected: seasonId)
     }
 
     private func selectSeason(_ id: Int) {

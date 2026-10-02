@@ -8,6 +8,7 @@
 import Alamofire
 import SnapKit
 import UIKit
+import SwiftUI
 
 class FollowBangumiViewController: SegmentViewController {
     override func viewDidLoad() {
@@ -37,8 +38,17 @@ private final class CinemaFilterHeaderView: UICollectionReusableView {}
 
 final class CinemaListViewController: StandardVideoCollectionViewController<CinemaIndexItem> {
     let type: Int
-    private let filterPanel = UIStackView()
-    private var filterButtons: [String: [CinemaFilterOptionButton]] = [:]
+    private let filterState = CinemaFiltersState()
+    private lazy var filterHost = UIHostingController(rootView: CinemaFiltersView(
+        state: filterState,
+        onSelect: { [weak self] field, keyword in self?.applyFilter(field: field, keyword: keyword) },
+        onReset: { [weak self] in
+            self?.order = nil
+            self?.filters.removeAll()
+            self?.updateFilterSelection()
+            self?.reloadFilteredData()
+        }
+    ))
     private var conditions: CinemaIndexConditions?
     private var filters: [String: String] = [:]
     private var order: String?
@@ -55,9 +65,10 @@ final class CinemaListViewController: StandardVideoCollectionViewController<Cine
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        filterPanel.axis = .vertical
-        filterPanel.alignment = .fill
-        filterPanel.spacing = 8
+        collectionVC.addChild(filterHost)
+        filterHost.safeAreaRegions = []
+        filterHost.view.backgroundColor = .clear
+        filterHost.didMove(toParent: collectionVC)
         Task { [weak self] in
             guard let self else { return }
             self.conditions = try? await WebRequest.requestCinemaConditions(type: self.type)
@@ -71,8 +82,8 @@ final class CinemaListViewController: StandardVideoCollectionViewController<Cine
         collectionVC.showHeader = true
         collectionVC.customHeaderConfig = FeedHeaderConfig(viewType: CinemaFilterHeaderView.self, estimatedHeight: 164) { [weak self] header, _ in
             guard let self else { return }
-            header.addSubview(self.filterPanel)
-            self.filterPanel.snp.remakeConstraints { make in
+            header.addSubview(self.filterHost.view)
+            self.filterHost.view.snp.remakeConstraints { make in
                 make.top.bottom.equalToSuperview().inset(8)
                 make.leading.trailing.equalToSuperview().inset((self.collectionVC.styleOverride ?? Settings.displayStyle).hSpacing)
             }
@@ -94,93 +105,36 @@ final class CinemaListViewController: StandardVideoCollectionViewController<Cine
 
     private func showInlineFilters() {
         guard let conditions else { return }
-        filterButtons.removeAll()
-        filterPanel.arrangedSubviews.forEach {
-            filterPanel.removeArrangedSubview($0)
-            $0.removeFromSuperview()
-        }
-        let sortOptions = conditions.order.map { CinemaIndexConditions.Option(name: $0.name, keyword: $0.field) }
-        filterPanel.addArrangedSubview(makeFilterGroup(title: "热播", field: "order", options: sortOptions))
+        let sortOptions = conditions.order.map { HorizontalChoice(id: $0.field, title: $0.name) }
+        var groups = [CinemaFiltersState.Group(title: "热播", field: "order", choices: sortOptions)]
         let fields = ["style_id", "area", "season_status"]
-        let groups = fields.compactMap { field in conditions.filter.first { $0.field == field } }
-        for group in groups.prefix(2) {
-            filterPanel.addArrangedSubview(makeFilterGroup(title: group.field == "season_status" ? "分类" : group.name,
-                                                           field: group.field, options: group.values))
+        for group in fields.compactMap({ field in conditions.filter.first { $0.field == field } }).prefix(2) {
+            groups.append(CinemaFiltersState.Group(
+                title: group.field == "season_status" ? "分类" : group.name,
+                field: group.field,
+                choices: group.values.filter { $0.keyword != "-1" }.map { HorizontalChoice(id: $0.keyword, title: $0.name) }
+            ))
         }
+        filterState.groups = groups
+        updateFilterSelection()
     }
 
-    private func makeFilterGroup(title: String, field: String, options: [CinemaIndexConditions.Option]) -> UIView {
-        let group = UIStackView()
-        group.axis = .horizontal
-        group.alignment = .center
-        group.spacing = 16
-        group.snp.makeConstraints { make in
-            make.height.equalTo(44)
-        }
-        let label = UILabel()
-        label.text = title
-        label.textColor = .white
-        label.font = .systemFont(ofSize: 28, weight: .semibold)
-        group.addArrangedSubview(label)
-        label.snp.makeConstraints { make in
-            make.width.equalTo(76)
-        }
-        let scrollView = UIScrollView()
-        scrollView.showsHorizontalScrollIndicator = false
-        group.addArrangedSubview(scrollView)
-        let row = UIStackView()
-        row.axis = .horizontal
-        row.alignment = .center
-        row.spacing = 16
-        scrollView.addSubview(row)
-        row.snp.makeConstraints { make in
-            make.edges.equalTo(scrollView.contentLayoutGuide)
-            make.height.equalTo(scrollView.frameLayoutGuide)
-        }
-        for option in options where option.keyword != "-1" {
-            let button = CinemaFilterOptionButton()
-            button.keyword = option.keyword
-            button.setTitle(option.name, for: .normal)
-            button.isSelected = (field == "order" ? order : filters[field]) == option.keyword
-            button.addAction(UIAction { [weak self] _ in
-                self?.applyFilter(field: field, option: option)
-            }, for: .primaryActionTriggered)
-            row.addArrangedSubview(button)
-            filterButtons[field, default: []].append(button)
-        }
+    private func applyFilter(field: String, keyword: String) {
         if field == "order" {
-            let reset = CinemaFilterOptionButton()
-            reset.setTitle("全部重置", for: .normal)
-            reset.addAction(UIAction { [weak self] _ in
-                self?.order = nil
-                self?.filters.removeAll()
-                self?.updateFilterSelection()
-                self?.reloadFilteredData()
-            }, for: .primaryActionTriggered)
-            group.addArrangedSubview(reset)
-        }
-        return group
-    }
-
-    private func applyFilter(field: String, option: CinemaIndexConditions.Option) {
-        if field == "order" {
-            order = option.keyword
-        } else if option.keyword == "-1" {
+            order = keyword
+        } else if keyword == "-1" {
             filters.removeValue(forKey: field)
         } else {
-            filters[field] = option.keyword
+            filters[field] = keyword
         }
         updateFilterSelection()
         reloadFilteredData()
     }
 
     private func updateFilterSelection() {
-        for (field, buttons) in filterButtons {
-            let selectedKeyword = field == "order" ? order : filters[field]
-            for button in buttons {
-                button.isSelected = button.keyword == selectedKeyword
-            }
-        }
+        var selection = filters
+        selection["order"] = order
+        filterState.selection = selection
     }
 
     private func reloadFilteredData() {
@@ -193,38 +147,32 @@ final class CinemaListViewController: StandardVideoCollectionViewController<Cine
     }
 }
 
-private final class CinemaFilterOptionButton: UIButton {
-    var keyword: String?
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        titleLabel?.font = .systemFont(ofSize: 24, weight: .medium)
-        updateAppearance()
+@MainActor
+private final class CinemaFiltersState: ObservableObject {
+    struct Group: Identifiable {
+        let title: String
+        let field: String
+        let choices: [HorizontalChoice]
+        var id: String { field }
     }
+    @Published var groups: [Group] = []
+    @Published var selection: [String: String] = [:]
+}
 
-    override var intrinsicContentSize: CGSize {
-        let size = super.intrinsicContentSize
-        return CGSize(width: size.width + 24, height: max(size.height + 16, 44))
-    }
+private struct CinemaFiltersView: View {
+    @ObservedObject var state: CinemaFiltersState
+    let onSelect: (String, String) -> Void
+    let onReset: () -> Void
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override var isSelected: Bool {
-        didSet { updateAppearance() }
-    }
-
-    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
-        super.didUpdateFocus(in: context, with: coordinator)
-        coordinator.addCoordinatedAnimations { self.updateAppearance() }
-    }
-
-    private func updateAppearance() {
-        setTitleColor(isFocused ? .black : (isSelected ? .white : UIColor.white.withAlphaComponent(0.75)), for: .normal)
-        backgroundColor = isFocused ? .white : (isSelected ? UIColor.white.withAlphaComponent(0.25) : .clear)
-        layer.cornerRadius = 22
+    var body: some View {
+        VStack(spacing: 8) {
+            ForEach(state.groups) { group in
+                HorizontalChoiceRow(title: group.title, choices: group.choices,
+                                    selected: state.selection[group.field],
+                                    onSelect: { onSelect(group.field, $0) },
+                                    onReset: group.field == "order" ? onReset : nil)
+            }
+        }
     }
 }
 

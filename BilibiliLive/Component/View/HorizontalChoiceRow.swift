@@ -6,7 +6,7 @@ final class SeasonSelectionState: ObservableObject {
     @Published var selected: String?
 
     func update(_ seasons: [BangumiInfo.Season], selected: Int) {
-        choices = seasons.map { HorizontalChoice(id: String($0.season_id), title: $0.season_title ?? "季 \($0.season_id)") }
+        choices = seasons.sorted { $0.season_id > $1.season_id }.map { HorizontalChoice(id: String($0.season_id), title: $0.season_title ?? "季 \($0.season_id)") }
         self.selected = String(selected)
     }
 }

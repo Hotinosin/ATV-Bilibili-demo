@@ -2,6 +2,28 @@ import XCTest
 
 final class Acceptance: XCTestCase {
     @MainActor
+    func testPlaybackSoak() {
+        let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
+        app.launch()
+        XCTAssertTrue(app.buttons["网页端推荐"].waitForExistence(timeout: 20))
+        XCUIRemote.shared.press(.down)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == '播放' OR label == '继续播放'")).firstMatch.waitForExistence(timeout: 20))
+        XCUIRemote.shared.press(.select)
+        sleep(10)
+        print("SOAK START\n\(app.debugDescription)")
+        for _ in 0..<12 {
+            sleep(10)
+            XCTAssertEqual(app.state, .runningForeground)
+        }
+        XCUIRemote.shared.press(.menu)
+        XCUIRemote.shared.press(.menu)
+        print("SOAK EXIT")
+        sleep(30)
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    @MainActor
     func testSeasonNavigation() {
         let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
         app.launch()
@@ -11,12 +33,39 @@ final class Acceptance: XCTestCase {
         XCTAssertTrue(cinema.waitForExistence(timeout: 5))
         focus(cinema, in: app)
         XCUIRemote.shared.press(.select)
-        let variety = app.buttons.matching(identifier: "综艺").firstMatch
-        XCTAssertTrue(variety.waitForExistence(timeout: 10))
-        focus(variety, in: app)
+        XCTAssertTrue(app.buttons["电视剧"].waitForExistence(timeout: 10))
+        for _ in 0..<2 { XCUIRemote.shared.press(.right) }
         XCUIRemote.shared.press(.select)
         sleep(4)
-        print("VARIETY\n\(app.debugDescription)")
+        let series = app.cells.containing(.staticText, identifier: "奇妙博物馆 第一季").firstMatch
+        XCTAssertTrue(series.waitForExistence(timeout: 20))
+        focus(series, in: app)
+        XCUIRemote.shared.press(.select)
+        sleep(4)
+        print("SEASONS\n\(app.debugDescription)")
+        let latest = app.buttons["第三季"]
+        XCTAssertTrue(latest.exists)
+        XCTAssertLessThan(latest.frame.minX, app.buttons["第一季"].frame.minX)
+        focus(latest, in: app)
+        XCUIRemote.shared.press(.select)
+        sleep(3)
+        XCTAssertTrue(app.buttons["第三季"].isSelected)
+        let play = app.staticTexts.matching(NSPredicate(format: "label == '播放' OR label == '继续播放'")).firstMatch
+        XCTAssertTrue(play.exists)
+        focus(play, in: app)
+        XCUIRemote.shared.press(.select)
+        sleep(8)
+        XCUIRemote.shared.press(.down)
+        sleep(2)
+        let episodes = app.cells.containing(.staticText, identifier: "视频选集").firstMatch
+        XCTAssertTrue(episodes.waitForExistence(timeout: 10))
+        focus(episodes, in: app)
+        XCUIRemote.shared.press(.select)
+        XCUIRemote.shared.press(.down)
+        sleep(2)
+        XCTAssertTrue(app.buttons["第三季"].exists)
+        XCTAssertLessThan(app.buttons["第三季"].frame.minX, app.buttons["第一季"].frame.minX)
+        print("SEASON PLAYBACK\n\(app.debugDescription)")
         XCTAssertEqual(app.state, .runningForeground)
     }
 
@@ -66,6 +115,7 @@ final class Acceptance: XCTestCase {
             if target.hasFocus { return }
             let current = app.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == true")).firstMatch
             guard current.exists else { XCTFail("No focused element"); return }
+            if target.elementType == .staticText && current.frame.contains(CGPoint(x: target.frame.midX, y: target.frame.midY)) { return }
             let dy = target.frame.midY - current.frame.midY
             let dx = target.frame.midX - current.frame.midX
             if abs(dy) > 25 {

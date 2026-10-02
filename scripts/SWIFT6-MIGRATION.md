@@ -12,6 +12,14 @@
 
 ## Current progress
 
+Latest status (2026-10-03; supersedes historical in-progress notes below):
+- Phase 1/2 concurrency source changes are archived in ba63339; native worker/transport regression checks pass. Real-sender casting and long-duration lifecycle acceptance remain separate runtime gates.
+- Phase 3 Swift 6 Debug/Release Simulator and Apple TV Release builds pass; baseline is 959c5d3. Runtime artwork isolation fix is 90aa1b9.
+- Phase 4 settings migration and remote focus/fixed-heading/exact-icon-layout acceptance pass; milestone is 10a3c5a.
+- Phase 5 player comments/focus/detail-date navigation pass; milestone is e16896a. Cinema filters pass. Detail season selection passes; playback season acceptance and shared ordering follow-up are underway.
+- Season follow-up acceptance passed in `/tmp/atv-native-player-seasons.log`: the actual three-season series is latest-first in both detail and playback episode panel, selecting its latest season preserves selection and loads playback episodes. The shared selector sorts descending season_id (the current API model has no publication-date field); this is ordering by season registration, not a claim about publication chronology for arbitrary reissues.
+- Phase 6 full regression checks pass; sustained playback/exit resource samples and final audit are pending. No performance gain or leak resolution is inferred from build success. No commits have been pushed.
+
 - Concurrency implementation batch is archived in local commit ba63339. Swift 6 Debug/Release Simulator and unsigned Apple TV Release all built successfully; device log is `/tmp/atv-swift6-device-build.log`. Simulator installation/launch succeeded and the screenshot `/tmp/atv-swift6-launch.png` confirms live recommendation content is displayed. This startup check does not claim playback, remote-focus or long-duration performance acceptance. No commits have been pushed.
 
 - Swift 6 Release and Debug tvOS Simulator Xcode builds passed (`/tmp/atv-swift6-release-build.log`, `/tmp/atv-swift6-debug-build.log`). Neither reports application-source warnings; AppIntents metadata extraction only reports the unused-framework tool notice. All `scripts/check-*.rb` passed in `/tmp/atv-swift6-phase-regression.log`. Device Release, simulator end-to-end acceptance and milestone commit remain pending.

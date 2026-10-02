@@ -75,7 +75,7 @@ extension WebRequest {
     }
 
     static func requestFollowsFeed(offset: String, page: Int) async throws -> DynamicFeedInfo {
-        var param: [String: Any] = ["type": "all", "timezone_offset": "-480", "page": page]
+        var param: Parameters = ["type": "all", "timezone_offset": "-480", "page": page]
         if let offsetNum = Int(offset) {
             param["offset"] = offsetNum
         }

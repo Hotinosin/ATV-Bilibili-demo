@@ -5,10 +5,19 @@ root = File.expand_path('..', __dir__)
 source = File.read("#{root}/BilibiliLive/Request/WebRequest.swift")
 encoding = source[/unsignedRequest = try URLEncoding\.default\.encode\(.*?\n            \)/m]
 abort 'FAIL: pre-encoded request missing' unless encoding
+api = File.read("#{root}/BilibiliLive/Request/ApiRequest.swift")
+signing = api[/    static func sign\(.*?\n    }/m]
+constants = api.scan(/    static let app(?:key|sec) = .*$/).join("\n")
+abort 'FAIL: API signing source missing' unless signing
 products = ENV.fetch('ATV_BUILD_PRODUCTS', '/tmp/atv-performance-release/Build/Products/Release-appletvsimulator')
 swift = <<~SWIFT
   import Foundation
   import Alamofire
+  import CryptoKit
+  enum ApiRequest {
+      #{constants}
+      #{signing}
+  }
   func encode(url: String, method: HTTPMethod, parameters: Parameters, requestHeaders: HTTPHeaders) throws -> URLRequest {
       let unsignedRequest: URLRequest
       #{encoding}
@@ -19,6 +28,9 @@ swift = <<~SWIFT
           let session = Session(startRequestsImmediately: false)
           let headers: HTTPHeaders = ["User-Agent": "test", "Referer": "https://example.com/"]
           let parameters: Parameters = ["text": "a & b=中文", "enabled": true, "list": [1, 2], "csrf": "token"]
+          let signed = ApiRequest.sign(for: parameters)
+          assert(parameters["sign"] == nil && signed["sign"] is String)
+          assert(signed["appkey"] as? String == ApiRequest.appkey)
           for method in [HTTPMethod.get, .post, .delete] {
               let old = session.request("https://example.com/path?existing=1", method: method,
                                         parameters: parameters, encoding: URLEncoding.default, headers: headers)

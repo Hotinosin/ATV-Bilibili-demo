@@ -11,6 +11,9 @@ transfer = source[/    private static func cancellableRequest<T: Sendable>\(.*?\
 token = source[/final class RequestCancellation:.*?\n}/m]
 error = source[/enum RequestError:.*?\n}/m]
 bridge = File.read("#{root}/BilibiliLive/Extensions/MainActor+Safe.swift")
+api_source = File.read("#{root}/BilibiliLive/Request/ApiRequest.swift")
+api_models = api_source.scan(/    static func request<T: Decodable & SendableMetatype>\(.*?\n    }/m).join("\n")
+abort 'FAIL: API generic request source missing' if api_models.empty?
 abort 'FAIL: JSON callback source missing' unless method && error
 wrappers = %w[requestLikeStatus requestCoinStatus requestFavoriteStatus].map { |name|
   source[/    static func #{name}\(.*?\n    }/m] or abort "FAIL: #{name} missing"
@@ -21,6 +24,8 @@ swift = <<~SWIFT
   #{bridge}
   #{error}
   enum HTTPMethod { case get }
+  protocol ParameterEncoding { }
+  struct URLEncoding: ParameterEncoding { static let `default` = URLEncoding() }
   typealias URLConvertible = String
   typealias Parameters = [String: Any]
   #{token}
@@ -64,6 +69,17 @@ swift = <<~SWIFT
       #{async_model}
       #{wrappers}
   }
+  enum ApiRequest {
+      static func requestJSON(_ url: URLConvertible, method: HTTPMethod = .get,
+                              parameters: Parameters = [:], auth: Bool = true,
+                              encoding: ParameterEncoding = URLEncoding.default,
+                              complete: (@MainActor @Sendable (Result<JSON, RequestError>) -> Void)? = nil) {
+          WebRequest.requestJSON(method: method, url: url, parameters: parameters) { result in
+              complete?(result.map { JSON(value: ["data": $0.value]) })
+          }
+      }
+      #{api_models}
+  }
   for url in ["success", "status", "network"] {
       await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
           WebRequest.requestJSON(url: url) { result in
@@ -95,6 +111,15 @@ swift = <<~SWIFT
   do { let _: Payload = try await WebRequest.request(url: "like"); assertionFailure() }
   catch RequestError.decodeFail { }
   catch { assertionFailure() }
+  let apiPayload: Payload = try await ApiRequest.request("success")
+  assert(apiPayload.number == 7)
+  for url in ["status", "network", "like"] {
+      do { let _: Payload = try await ApiRequest.request(url); assertionFailure() }
+      catch RequestError.statusFail(let code, _) { assert(url == "status" && code == -352) }
+      catch RequestError.networkFail { assert(url == "network") }
+      catch RequestError.decodeFail { assert(url == "like") }
+      catch { assertionFailure() }
+  }
   }
   try await checkAsyncRequests()
   await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in

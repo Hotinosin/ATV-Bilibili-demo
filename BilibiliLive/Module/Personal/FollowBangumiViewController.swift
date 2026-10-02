@@ -5,6 +5,7 @@
 //  Created by bitxeno on 2025/11/29.
 //
 
+import Alamofire
 import SnapKit
 import UIKit
 
@@ -248,7 +249,7 @@ struct CinemaIndexItem: Codable, Hashable, PlayableData {
 
 extension WebRequest {
     static func requestCinemaIndex(type: Int, page: Int, filters: [String: String] = [:], order: String? = nil) async throws -> CinemaIndexResponse {
-        var parameters: [String: Any] = ["season_type": type, "st": type, "type": 1, "page": page, "pagesize": 24, "sort": 0]
+        var parameters: Parameters = ["season_type": type, "st": type, "type": 1, "page": page, "pagesize": 24, "sort": 0]
         if let order { parameters["order"] = order }
         parameters.merge(filters) { _, new in new }
         return try await request(url: "https://api.bilibili.com/pgc/season/index/result",

@@ -46,7 +46,7 @@ enum ApiRequest {
         return AccountManager.currentToken != nil
     }
 
-    static func sign(for param: [String: Any]) -> [String: Any] {
+    static func sign(for param: Parameters) -> Parameters {
         var newParam = param
         newParam["appkey"] = appkey
         newParam["ts"] = "\(Int(Date().timeIntervalSince1970))"
@@ -117,7 +117,7 @@ enum ApiRequest {
         }
     }
 
-    static func request<T: Decodable>(_ url: URLConvertible,
+    static func request<T: Decodable & SendableMetatype>(_ url: URLConvertible,
                                       method: HTTPMethod = .get,
                                       parameters: Parameters = [:],
                                       auth: Bool = true,
@@ -142,17 +142,31 @@ enum ApiRequest {
         }
     }
 
-    static func request<T: Decodable>(_ url: URLConvertible,
+    static func request<T: Decodable & SendableMetatype>(_ url: URLConvertible,
                                       method: HTTPMethod = .get,
                                       parameters: Parameters = [:],
                                       auth: Bool = true,
                                       encoding: ParameterEncoding = URLEncoding.default,
-                                      decoder: JSONDecoder = JSONDecoder()) async throws -> T
+                                      decoder: JSONDecoder = JSONDecoder()) async throws -> sending T
     {
-        try await withCheckedThrowingContinuation { configure in
-            request(url, method: method, parameters: parameters, auth: auth, encoding: encoding, decoder: decoder) { resp in
-                configure.resume(with: resp)
+        let data: Data = try await withCheckedThrowingContinuation { continuation in
+            requestJSON(url, method: method, parameters: parameters, auth: auth, encoding: encoding) { response in
+                switch response {
+                case let .success(json):
+                    do {
+                        continuation.resume(returning: try json["data"].rawData())
+                    } catch {
+                        continuation.resume(throwing: RequestError.decodeFail(message: error.localizedDescription + String(describing: error)))
+                    }
+                case let .failure(error):
+                    continuation.resume(throwing: error)
+                }
             }
+        }
+        do {
+            return try decoder.decode(T.self, from: data)
+        } catch {
+            throw RequestError.decodeFail(message: error.localizedDescription + String(describing: error))
         }
     }
 

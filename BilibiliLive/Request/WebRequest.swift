@@ -482,7 +482,7 @@ extension WebRequest {
     }
 
     static func reportWatchHistory(aid: Int, cid: Int, currentTime: Int, epid: Int? = nil, seasonId: Int? = nil, subType: Int? = nil) {
-        var parameters: [String: Any] = [
+        var parameters: Parameters = [
             "aid": aid,
             "cid": cid,
             "played_time": currentTime,
@@ -604,7 +604,7 @@ extension WebRequest {
     }
 
     static func requestPcgPlayUrl(aid: Int, cid: Int, options: PlayURLRequestOptions = .regular) async throws -> VideoPlayURLInfo {
-        var parameters: [String: Any] = ["avid": aid,
+        var parameters: Parameters = ["avid": aid,
                                          "cid": cid,
                                          "qn": options.qn,
                                          "fnver": 0,
@@ -630,7 +630,7 @@ extension WebRequest {
 
         // 解析服务器必须使用ep_id参数，不能使用avid参数，解析服务器一般有缓存，area和ep_id必须保持一致，要不然会被缓存拦截
         let url = EndPoint.pcgPlayUrl.replacingOccurrences(of: "api.bilibili.com", with: customServer)
-        var parameters: [String: Any] = ["ep_id": epid,
+        var parameters: Parameters = ["ep_id": epid,
                                          "cid": cid,
                                          "qn": options.qn,
                                          "fnver": 0,
@@ -791,7 +791,7 @@ extension WebRequest {
     }
 
     static func requestLoginInfo(accessKey: String? = nil, complete: (@MainActor @Sendable (Result<JSON, RequestError>) -> Void)?) {
-        var parameters: [String: Any] = [:]
+        var parameters: Parameters = [:]
         if let accessKey {
             parameters["access_key"] = accessKey
         }

@@ -56,10 +56,12 @@
 
 - Stage 13 continuation boundary: cancellableRequest now requires a checked Sendable result. Async JSON/model requests transfer raw Data through the continuation and decode after receipt, with sending results and SendableMetatype constraints rather than unchecked model conformances. Callback and async paths share business-error parsing. Release complete-check build and all 18 regression scripts passed. Extracted production Swift 6 checks cover background responses, async JSON/non-Sendable model ownership, ignored async results and status/network/decode failures using deterministic transport/JSON stubs. This does not establish full request-layer readiness or real-network integration; API and protobuf paths remain.
 
+- Stage 14 API boundary: async generic requests resume with serialized Data and decode on receipt, returning sending values with SendableMetatype constraints. Existing callback authentication/error handling remains unchanged. Signing uses Alamofire's checked Sendable Parameters type; dynamic-feed, season-filter, history and playback URL parameter dictionaries use the same native type without changing their contents. Release complete-check build passed with no ApiRequest diagnostics and all 18 regression scripts passed. Actual API generic methods pass Swift 6 checks for success/status/network/decode errors with deterministic transport stubs; the actual signing function compiles in Swift 6 and runs on tvOS Simulator alongside the installed-Alamofire request encoding check. No new request encoding layer was retained.
+
 ## Remaining
 
 - Other mutable state in filtering/network workers.
-- API generic results, protobuf models and remaining network response boundaries.
+- Protobuf models and remaining network response boundaries.
 - Live websocket/provider and casting socket/server ownership.
 - Feed diffable identifiers, headers and UI callback annotations.
 - Remaining danmaku model/provider ownership, timers and mask workers.

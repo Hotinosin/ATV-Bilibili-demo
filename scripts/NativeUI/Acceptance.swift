@@ -2,6 +2,25 @@ import XCTest
 
 final class Acceptance: XCTestCase {
     @MainActor
+    func testSeasonNavigation() {
+        let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
+        app.launch()
+        XCTAssertTrue(app.buttons["网页端推荐"].waitForExistence(timeout: 20))
+        XCUIRemote.shared.press(.left)
+        let cinema = app.cells.containing(.staticText, identifier: "影视").firstMatch
+        XCTAssertTrue(cinema.waitForExistence(timeout: 5))
+        focus(cinema, in: app)
+        XCUIRemote.shared.press(.select)
+        let variety = app.buttons.matching(identifier: "综艺").firstMatch
+        XCTAssertTrue(variety.waitForExistence(timeout: 10))
+        focus(variety, in: app)
+        XCUIRemote.shared.press(.select)
+        sleep(4)
+        print("VARIETY\n\(app.debugDescription)")
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    @MainActor
     func testPlaybackNavigation() {
         let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
         app.launch()
@@ -15,7 +34,24 @@ final class Acceptance: XCTestCase {
         sleep(8)
         XCTAssertEqual(app.state, .runningForeground)
         XCUIRemote.shared.press(.down)
+        sleep(2)
+        XCUIRemote.shared.press(.down)
+        sleep(1)
         print("PLAYBACK\n\(app.debugDescription)")
+        let comments = app.cells.containing(.staticText, identifier: "评论").firstMatch
+        XCTAssertTrue(comments.waitForExistence(timeout: 5))
+        focus(comments, in: app)
+        XCUIRemote.shared.press(.select)
+        XCUIRemote.shared.press(.down)
+        sleep(2)
+        print("COMMENTS\n\(app.debugDescription)")
+        let comment = app.buttons.matching(NSPredicate(format: "hasFocus == true AND value CONTAINS '点赞'")).firstMatch
+        XCTAssertTrue(comment.exists)
+        XCUIRemote.shared.press(.select)
+        sleep(1)
+        XCTAssertEqual(app.state, .runningForeground)
+        XCTAssertTrue(app.staticTexts["评论详情"].exists)
+        print("COMMENT DETAIL\n\(app.debugDescription)")
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.lifetime = .keepAlways
         add(screenshot)

@@ -62,6 +62,11 @@ class ReplyCell: BLMotionCollectionViewCell {
 
 final class CompactReplyCell: BLMotionCollectionViewCell {
     static let identifier = String(describing: CompactReplyCell.self)
+    var presentationFocused: Bool? {
+        didSet {
+            if presentationFocused != oldValue { updateAppearance() }
+        }
+    }
     var showsFullText = false {
         didSet {
             commentLabel.numberOfLines = showsFullText ? 0 : 1
@@ -173,14 +178,15 @@ final class CompactReplyCell: BLMotionCollectionViewCell {
 
     private func updateAppearance() {
         let color: UIColor = .white
+        let focused = presentationFocused ?? isFocused
         cardView.effect = glassEffect
-        cardView.backgroundColor = isFocused ? UIColor.white.withAlphaComponent(0.18) : .clear
-        cardView.layer.borderColor = UIColor.white.withAlphaComponent(isFocused ? 0 : 0.18).cgColor
+        cardView.backgroundColor = focused ? UIColor.white.withAlphaComponent(0.18) : .clear
+        cardView.layer.borderColor = UIColor.white.withAlphaComponent(focused ? 0 : 0.18).cgColor
         let text = NSMutableAttributedString(attributedString: baseAttributedText ?? NSAttributedString())
         text.addAttribute(.foregroundColor, value: color, range: NSRange(location: 0, length: text.length))
         nameLabel.textColor = color
         commentLabel.attributedText = text
-        let metricColor = color.withAlphaComponent(isFocused ? 0.7 : 0.75)
+        let metricColor = color.withAlphaComponent(focused ? 0.7 : 0.75)
         let stats = NSMutableAttributedString()
         if showsFullText, let timestamp {
             stats.append(NSAttributedString(string: "\(timestamp)   ", attributes: [.foregroundColor: metricColor]))

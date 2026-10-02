@@ -7,6 +7,7 @@
 
 import AVKit
 import UIKit
+import SwiftUI
 
 final class VideoPlayerInfoTabsPlugin: NSObject, CommonPlayerPlugin {
     private enum DiscoverySource {
@@ -251,7 +252,10 @@ private final class VideoEpisodeInfoViewController: UIViewController, UICollecti
     var onSelectSeason: ((Int) -> Void)?
     private let episodes: [PlayInfo]
     private let currentKey: String
-    private let seasonRow = UIStackView()
+    private let seasonState = SeasonSelectionState()
+    private lazy var seasonHost = UIHostingController(rootView: SeasonSelectionView(state: seasonState) { [weak self] id in
+        self?.onSelectSeason?(id)
+    })
     private let seasonView = UIView()
     private var seasonHeight: NSLayoutConstraint?
     private lazy var collectionView: UICollectionView = {
@@ -287,64 +291,38 @@ private final class VideoEpisodeInfoViewController: UIViewController, UICollecti
     override func viewDidLoad() {
         super.viewDidLoad()
         preferredContentSize = CGSize(width: 0, height: 280)
-        let seasonLabel = UILabel()
-        seasonLabel.text = "季"
-        seasonLabel.textColor = .white
-        seasonLabel.font = .systemFont(ofSize: 28, weight: .medium)
-        let seasonScroll = UIScrollView()
-        seasonScroll.showsHorizontalScrollIndicator = false
-        seasonRow.axis = .horizontal
-        seasonRow.alignment = .center
-        seasonRow.spacing = 18
-        seasonView.addSubview(seasonLabel)
-        seasonView.addSubview(seasonScroll)
-        seasonScroll.addSubview(seasonRow)
+        addChild(seasonHost)
+        seasonHost.safeAreaRegions = []
+        seasonHost.view.backgroundColor = .clear
+        seasonView.addSubview(seasonHost.view)
         view.addSubview(collectionView)
         view.addSubview(seasonView)
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         seasonView.translatesAutoresizingMaskIntoConstraints = false
-        seasonLabel.translatesAutoresizingMaskIntoConstraints = false
-        seasonScroll.translatesAutoresizingMaskIntoConstraints = false
-        seasonRow.translatesAutoresizingMaskIntoConstraints = false
+        seasonHost.view.translatesAutoresizingMaskIntoConstraints = false
         seasonHeight = seasonView.heightAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
             seasonView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             seasonView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             seasonView.topAnchor.constraint(equalTo: view.topAnchor),
             seasonHeight!,
-            seasonLabel.leadingAnchor.constraint(equalTo: seasonView.leadingAnchor, constant: 32),
-            seasonLabel.centerYAnchor.constraint(equalTo: seasonView.centerYAnchor),
-            seasonScroll.leadingAnchor.constraint(equalTo: seasonLabel.trailingAnchor, constant: 24),
-            seasonScroll.trailingAnchor.constraint(equalTo: seasonView.trailingAnchor),
-            seasonScroll.centerYAnchor.constraint(equalTo: seasonView.centerYAnchor),
-            seasonScroll.heightAnchor.constraint(equalToConstant: 68),
-            seasonRow.leadingAnchor.constraint(equalTo: seasonScroll.contentLayoutGuide.leadingAnchor),
-            seasonRow.trailingAnchor.constraint(equalTo: seasonScroll.contentLayoutGuide.trailingAnchor),
-            seasonRow.topAnchor.constraint(equalTo: seasonScroll.contentLayoutGuide.topAnchor),
-            seasonRow.bottomAnchor.constraint(equalTo: seasonScroll.contentLayoutGuide.bottomAnchor),
-            seasonRow.heightAnchor.constraint(equalTo: seasonScroll.frameLayoutGuide.heightAnchor),
+            seasonHost.view.leadingAnchor.constraint(equalTo: seasonView.leadingAnchor, constant: 32),
+            seasonHost.view.trailingAnchor.constraint(equalTo: seasonView.trailingAnchor),
+            seasonHost.view.centerYAnchor.constraint(equalTo: seasonView.centerYAnchor),
+            seasonHost.view.heightAnchor.constraint(equalToConstant: 68),
             collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             collectionView.topAnchor.constraint(equalTo: seasonView.bottomAnchor),
             collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
+        seasonHost.didMove(toParent: self)
         seasonView.isHidden = true
     }
 
     func updateSeasons(_ seasons: [BangumiInfo.Season], selected: Int) {
-        guard seasons.count > 1 else { return }
-        seasonRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        for season in seasons {
-            let button = SeasonFilterButton()
-            button.setTitle(season.season_title ?? "季 \(season.season_id)", for: .normal)
-            button.isSelected = season.season_id == selected
-            button.addAction(UIAction { [weak self] _ in
-                self?.onSelectSeason?(season.season_id)
-            }, for: .primaryActionTriggered)
-            seasonRow.addArrangedSubview(button)
-        }
-        seasonView.isHidden = false
-        seasonHeight?.constant = 80
+        seasonState.update(seasons, selected: selected)
+        seasonView.isHidden = seasons.count < 2
+        seasonHeight?.constant = seasons.count > 1 ? 80 : 0
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -376,35 +354,34 @@ private final class VideoEpisodeInfoViewController: UIViewController, UICollecti
     }
 }
 
-private final class VideoPlayerCommentsInfoViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate {
+@MainActor
+private final class PlayerCommentsState: ObservableObject {
+    @Published var replies: [Replys.Reply] = []
+}
+
+private struct PlayerCommentsView: View {
+    @ObservedObject var state: PlayerCommentsState
+    let onSelect: (Replys.Reply) -> Void
+
+    var body: some View {
+        CommentListView(replies: state.replies, onSelect: onSelect)
+    }
+}
+
+private final class VideoPlayerCommentsInfoViewController: UIViewController {
     private let aid: Int
-    private var replies = [Replys.Reply]()
-    private let viewport = UIView()
-    private let fadeMask = CAGradientLayer()
-    private lazy var collectionView: UICollectionView = {
-        let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: .fractionalWidth(1),
-                                                            heightDimension: .fractionalHeight(1)))
-        let group = NSCollectionLayoutGroup.vertical(layoutSize: .init(widthDimension: .fractionalWidth(1),
-                                                                       heightDimension: .absolute(80)),
-                                                       subitems: [item])
-        let section = NSCollectionLayoutSection(group: group)
-        section.contentInsets = .init(top: 12, leading: 68, bottom: 12, trailing: 68)
-        section.interGroupSpacing = 8
-        let view = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewCompositionalLayout(section: section))
-        view.backgroundColor = .clear
-        view.dataSource = self
-        view.delegate = self
-        view.register(CompactReplyCell.self, forCellWithReuseIdentifier: CompactReplyCell.identifier)
-        return view
-    }()
+    private let state = PlayerCommentsState()
+    private lazy var host = UIHostingController(rootView: PlayerCommentsView(state: state) { [weak self] reply in
+        guard let self else { return }
+        self.present(ReplyDetailViewController(reply: reply, aid: self.aid), animated: true)
+    })
 
     init(aid: Int) {
         self.aid = aid
         super.init(nibName: nil, bundle: nil)
         title = "评论"
         WebRequest.requestReplys(aid: aid) { [weak self] result in
-            self?.replies = result.replies ?? []
-            self?.collectionView.reloadData()
+            self?.state.replies = result.replies ?? []
         }
     }
 
@@ -414,40 +391,17 @@ private final class VideoPlayerCommentsInfoViewController: UIViewController, UIC
     override func viewDidLoad() {
         super.viewDidLoad()
         preferredContentSize = CGSize(width: 0, height: 280)
-        view.addSubview(viewport)
-        viewport.addSubview(collectionView)
-        fadeMask.colors = [UIColor.clear.cgColor, UIColor.white.cgColor,
-                           UIColor.white.cgColor, UIColor.clear.cgColor]
-        fadeMask.locations = [0, 0.1, 0.9, 1]
-        viewport.layer.mask = fadeMask
-        viewport.translatesAutoresizingMaskIntoConstraints = false
-        collectionView.translatesAutoresizingMaskIntoConstraints = false
+        addChild(host)
+        host.safeAreaRegions = []
+        host.view.backgroundColor = .clear
+        view.addSubview(host.view)
+        host.view.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            viewport.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            viewport.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            viewport.topAnchor.constraint(equalTo: view.topAnchor),
-            viewport.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            collectionView.leadingAnchor.constraint(equalTo: viewport.leadingAnchor),
-            collectionView.trailingAnchor.constraint(equalTo: viewport.trailingAnchor),
-            collectionView.topAnchor.constraint(equalTo: viewport.topAnchor),
-            collectionView.bottomAnchor.constraint(equalTo: viewport.bottomAnchor),
+            host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            host.view.topAnchor.constraint(equalTo: view.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        fadeMask.frame = viewport.bounds
-    }
-
-    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { replies.count }
-
-    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: CompactReplyCell.identifier, for: indexPath) as! CompactReplyCell
-        cell.config(replay: replies[indexPath.item])
-        return cell
-    }
-
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        present(ReplyDetailViewController(reply: replies[indexPath.item], aid: aid), animated: true)
+        host.didMove(toParent: self)
     }
 }

@@ -83,7 +83,7 @@ final class RequestCancellation: Sendable {
 
 enum WebRequest {
     private static func cancellableRequest<T>(
-        _ operation: (RequestCancellation, @escaping (Result<T, RequestError>) -> Void) -> Void
+        _ operation: (RequestCancellation, @escaping @Sendable (Result<T, RequestError>) -> Void) -> Void
     ) async throws -> T {
         let cancellation = RequestCancellation()
         return try await withTaskCancellationHandler {
@@ -277,7 +277,7 @@ enum WebRequest {
     static func requestIndex() {
         requestData(url: "https://www.bilibili.com", complete: {
             _ in
-            CookieHandler.shared.backupCookies()
+            MainActor.callSafely { CookieHandler.shared.backupCookies() }
         })
     }
 

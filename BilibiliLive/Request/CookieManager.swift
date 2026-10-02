@@ -7,7 +7,7 @@
 
 import Foundation
 
-struct StoredCookie: Codable, Equatable {
+struct StoredCookie: Codable, Equatable, Sendable {
     let name: String
     let value: String
     let domain: String
@@ -44,7 +44,7 @@ struct StoredCookie: Codable, Equatable {
     }
 }
 
-class CookieHandler {
+final class CookieHandler: Sendable {
     static let shared: CookieHandler = .init()
 
     let cookieStorage = HTTPCookieStorage.shared
@@ -59,21 +59,25 @@ class CookieHandler {
         cookieStorage.cookies?.map(StoredCookie.init) ?? []
     }
 
+    @MainActor
     func replaceCookies(with cookies: [StoredCookie]) {
         removeCookie()
         cookies.compactMap { $0.makeHTTPCookie() }.forEach { cookieStorage.setCookie($0) }
     }
 
+    @MainActor
     func backupCookies() {
         AccountManager.shared.syncActiveAccountCookies()
     }
 
+    @MainActor
     func removeCookie() {
         for cookie in cookieStorage.cookies ?? [] {
             cookieStorage.deleteCookie(cookie)
         }
     }
 
+    @MainActor
     func saveCookie(list: [HTTPCookie], syncWithAccount: Bool = true) {
         removeCookie()
         list.forEach({ cookieStorage.setCookie($0) })

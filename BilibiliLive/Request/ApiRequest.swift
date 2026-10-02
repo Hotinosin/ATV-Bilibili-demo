@@ -10,7 +10,7 @@ import CryptoKit
 import Foundation
 import SwiftyJSON
 
-struct LoginToken: Codable, Equatable {
+struct LoginToken: Codable, Equatable, Sendable {
     let mid: Int
     let accessToken: String
     let refreshToken: String
@@ -39,11 +39,11 @@ enum ApiRequest {
     }
 
     static func getToken() -> LoginToken? {
-        return AccountManager.shared.activeAccount?.token
+        return AccountManager.currentToken
     }
 
     static func isLogin() -> Bool {
-        return AccountManager.shared.isLoggedIn
+        return AccountManager.currentToken != nil
     }
 
     static func sign(for param: [String: Any]) -> [String: Any] {
@@ -68,6 +68,7 @@ enum ApiRequest {
         return newParam
     }
 
+    @MainActor
     static func logout(complete: ((Bool) -> Void)? = nil) {
         var hasAccount = false
         if let account = AccountManager.shared.activeAccount {
@@ -81,7 +82,7 @@ enum ApiRequest {
                             parameters: Parameters = [:],
                             auth: Bool = true,
                             encoding: ParameterEncoding = URLEncoding.default,
-                            complete: ((Result<JSON, RequestError>) -> Void)? = nil)
+                            complete: (@MainActor @Sendable (Result<JSON, RequestError>) -> Void)? = nil)
     {
         var parameters = parameters
         if auth {
@@ -89,6 +90,7 @@ enum ApiRequest {
         }
         parameters = sign(for: parameters)
         AF.request(url, method: method, parameters: parameters, encoding: encoding).responseData { response in
+            MainActor.callSafely {
             switch response.result {
             case let .success(data):
                 let json = JSON(data)
@@ -111,6 +113,7 @@ enum ApiRequest {
                 print(err)
                 complete?(.failure(.networkFail))
             }
+            }
         }
     }
 
@@ -120,7 +123,7 @@ enum ApiRequest {
                                       auth: Bool = true,
                                       encoding: ParameterEncoding = URLEncoding.default,
                                       decoder: JSONDecoder = JSONDecoder(),
-                                      complete: ((Result<T, RequestError>) -> Void)?)
+                                      complete: (@MainActor @Sendable (Result<T, RequestError>) -> Void)?)
     {
         requestJSON(url, method: method, parameters: parameters, auth: auth, encoding: encoding) { result in
             switch result {
@@ -153,8 +156,8 @@ enum ApiRequest {
         }
     }
 
-    static func requestLoginQR(handler: ((String, String) -> Void)? = nil) {
-        class Resp: Codable {
+    static func requestLoginQR(handler: (@MainActor @Sendable (String, String) -> Void)? = nil) {
+        struct Resp: Codable, Sendable {
             let authCode: String
             let url: String
         }
@@ -172,8 +175,8 @@ enum ApiRequest {
         }
     }
 
-    struct LoginResp: Codable {
-        struct CookieInfo: Codable {
+    struct LoginResp: Codable, Sendable {
+        struct CookieInfo: Codable, Sendable {
             let domains: [String]
             let cookies: [Cookie]
             func toCookies() -> [HTTPCookie] {
@@ -183,7 +186,7 @@ enum ApiRequest {
             }
         }
 
-        struct Cookie: Codable {
+        struct Cookie: Codable, Sendable {
             let name: String
             let value: String
             let httpOnly: Int
@@ -203,7 +206,7 @@ enum ApiRequest {
         let cookieInfo: CookieInfo
     }
 
-    static func verifyLoginQR(code: String, handler: ((LoginState) -> Void)? = nil) {
+    static func verifyLoginQR(code: String, handler: (@MainActor @Sendable (LoginState) -> Void)? = nil) {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
 

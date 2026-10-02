@@ -1,14 +1,16 @@
 import Foundation
 import SwiftyJSON
+import Synchronization
 
+@MainActor
 final class AccountManager {
-    struct Profile: Codable, Equatable {
+    struct Profile: Codable, Equatable, Sendable {
         let mid: Int
         var username: String
         var avatar: String
     }
 
-    struct Account: Codable, Equatable {
+    struct Account: Codable, Equatable, Sendable {
         var token: LoginToken
         var profile: Profile
         var cookies: [StoredCookie]
@@ -16,6 +18,8 @@ final class AccountManager {
     }
 
     static let shared = AccountManager()
+    private nonisolated static let tokenStorage = Mutex<LoginToken?>(nil)
+    nonisolated static var currentToken: LoginToken? { tokenStorage.withLock { $0 } }
     static let didUpdateNotification = Notification.Name("AccountManagerDidUpdate")
 
     private let accountsKey = "app.multiple.accounts"
@@ -208,6 +212,7 @@ final class AccountManager {
             let mid = storage.integer(forKey: activeKey)
             activeMID = storedAccounts.contains(where: { $0.profile.mid == mid }) ? mid : nil
         }
+        Self.tokenStorage.withLock { $0 = activeAccount?.token }
     }
 
     private func persistAll() {
@@ -225,6 +230,7 @@ final class AccountManager {
     }
 
     private func persistActiveMID() {
+        Self.tokenStorage.withLock { $0 = activeAccount?.token }
         if let activeMID {
             storage.set(activeMID, forKey: activeKey)
         } else {

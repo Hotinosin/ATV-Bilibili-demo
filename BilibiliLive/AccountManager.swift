@@ -50,10 +50,10 @@ final class AccountManager {
         applyActiveAccountCookies()
     }
 
-    func registerAccount(token: LoginToken, cookies: [HTTPCookie], completion: @escaping (Account) -> Void) {
+    @MainActor
+    func registerAccount(token: LoginToken, cookies: [HTTPCookie], completion: @escaping @MainActor @Sendable (Account) -> Void) {
         let storedCookies = cookies.map(StoredCookie.init)
         fetchProfile(using: token) { [weak self] result in
-            DispatchQueue.main.async {
                 guard let self else { return }
                 let profile: Profile
                 switch result {
@@ -81,7 +81,6 @@ final class AccountManager {
                 self.persistAll()
                 self.notifyChange()
                 completion(newAccount)
-            }
         }
     }
 
@@ -128,9 +127,9 @@ final class AccountManager {
         notifyChange()
     }
 
+    @MainActor
     func refreshActiveAccountProfile() {
         fetchProfile { [weak self] result in
-            DispatchQueue.main.async {
                 guard let self else { return }
                 switch result {
                 case let .success(json):
@@ -139,7 +138,6 @@ final class AccountManager {
                 case .failure:
                     break
                 }
-            }
         }
     }
 
@@ -188,7 +186,8 @@ final class AccountManager {
 
     // MARK: - Private helpers
 
-    private func fetchProfile(using token: LoginToken? = nil, completion: @escaping (Result<JSON, RequestError>) -> Void) {
+    @MainActor
+    private func fetchProfile(using token: LoginToken? = nil, completion: @escaping @MainActor @Sendable (Result<JSON, RequestError>) -> Void) {
         WebRequest.requestLoginInfo(accessKey: token?.accessToken, complete: completion)
     }
 

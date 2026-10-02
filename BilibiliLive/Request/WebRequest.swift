@@ -368,7 +368,7 @@ extension WebRequest {
         try await request(url: EndPoint.userEpisodeInfo, parameters: ["ep_id": epid])
     }
 
-    static func requestHistory(complete: (([HistoryData]) -> Void)?) {
+    static func requestHistory(complete: (@MainActor @Sendable ([HistoryData]) -> Void)?) {
         request(url: "https://api.bilibili.com/x/v2/history") {
             (result: Result<[HistoryData], RequestError>) in
             if let data = try? result.get() {
@@ -409,7 +409,7 @@ extension WebRequest {
                           parameters: ["aid": aid, "cid": cid])
     }
 
-    static func requestRelatedVideo(aid: Int, complete: (([VideoDetail.Info]) -> Void)? = nil) {
+    static func requestRelatedVideo(aid: Int, complete: (@MainActor @Sendable ([VideoDetail.Info]) -> Void)? = nil) {
         request(method: .get, url: EndPoint.related, parameters: ["aid": aid]) {
             (result: Result<[VideoDetail.Info], RequestError>) in
             if let details = try? result.get() {
@@ -508,7 +508,7 @@ extension WebRequest {
         }
     }
 
-    static func requestLikeStatus(aid: Int, complete: ((Bool) -> Void)?) {
+    static func requestLikeStatus(aid: Int, complete: (@MainActor @Sendable (Bool) -> Void)?) {
         requestJSON(url: EndPoint.likeStatus, parameters: ["aid": aid]) {
             response in
             switch response {
@@ -524,7 +524,7 @@ extension WebRequest {
         requestJSON(method: .post, url: EndPoint.coin, parameters: ["aid": aid, "multiply": num, "select_like": 1])
     }
 
-    static func requestCoinStatus(aid: Int, complete: ((Int) -> Void)?) {
+    static func requestCoinStatus(aid: Int, complete: (@MainActor @Sendable (Int) -> Void)?) {
         requestJSON(url: "https://api.bilibili.com/x/web-interface/archive/coins", parameters: ["aid": aid]) {
             response in
             switch response {
@@ -558,7 +558,7 @@ extension WebRequest {
         requestJSON(method: .post, url: "https://api.bilibili.com/x/v3/fav/resource/deal", parameters: ["rid": aid, "type": 2, "del_media_ids": mid.map { "\($0)" }.joined(separator: ",")])
     }
 
-    static func requestFavoriteStatus(aid: Int, complete: ((Bool) -> Void)?) {
+    static func requestFavoriteStatus(aid: Int, complete: (@MainActor @Sendable (Bool) -> Void)?) {
         requestJSON(url: "https://api.bilibili.com/x/v2/fav/video/favoured", parameters: ["aid": aid]) {
             response in
             switch response {
@@ -638,7 +638,7 @@ extension WebRequest {
                                  dataObj: "result")
     }
 
-    static func requestReplys(aid: Int, complete: ((Replys) -> Void)?) {
+    static func requestReplys(aid: Int, complete: (@MainActor @Sendable (Replys) -> Void)?) {
         request(url: "https://api.bilibili.com/x/v2/reply/main", parameters: ["type": 1, "oid": aid, "mode": 3, "next": 0, "ps": 20]) {
             (result: Result<Replys, RequestError>) in
             if let details = try? result.get() {
@@ -652,7 +652,7 @@ extension WebRequest {
         }
     }
 
-    static func requestChildReplies(aid: Int, root: Int, page: Int, complete: @escaping (Result<Replys, RequestError>) -> Void) {
+    static func requestChildReplies(aid: Int, root: Int, page: Int, complete: @escaping @MainActor @Sendable (Result<Replys, RequestError>) -> Void) {
         request(url: "https://api.bilibili.com/x/v2/reply/reply",
                 parameters: ["type": 1, "oid": aid, "root": root, "pn": page, "ps": 20],
                 complete: complete)
@@ -717,7 +717,7 @@ extension WebRequest {
         requestJSON(method: .post, url: "https://api.bilibili.com/x/relation/modify", parameters: ["fid": mid, "act": follow ? 1 : 2, "re_src": 14])
     }
 
-    static func block(mid: Int, block: Bool, complete: ((Result<JSON, RequestError>) -> Void)? = nil) {
+    static func block(mid: Int, block: Bool, complete: (@MainActor @Sendable (Result<JSON, RequestError>) -> Void)? = nil) {
         requestJSON(method: .post, url: "https://api.bilibili.com/x/relation/modify", parameters: ["fid": mid, "act": block ? 5 : 6, "re_src": 14], complete: complete)
     }
 
@@ -754,7 +754,7 @@ extension WebRequest {
         return resp.relation
     }
 
-    static func logout(complete: (() -> Void)? = nil) {
+    static func logout(complete: (@MainActor @Sendable () -> Void)? = nil) {
         request(method: .post, url: EndPoint.logout) {
             (result: Result<[String: String], RequestError>) in
             if let details = try? result.get() {
@@ -768,7 +768,7 @@ extension WebRequest {
         }
     }
 
-    static func requestLoginInfo(accessKey: String? = nil, complete: ((Result<JSON, RequestError>) -> Void)?) {
+    static func requestLoginInfo(accessKey: String? = nil, complete: (@MainActor @Sendable (Result<JSON, RequestError>) -> Void)?) {
         var parameters: [String: Any] = [:]
         if let accessKey {
             parameters["access_key"] = accessKey

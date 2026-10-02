@@ -32,12 +32,15 @@ open class DanmakuCell: UIView {
 
     open func displaying(_ context: CGContext, _ size: CGSize, _ isCancelled: Bool) {}
 
+    // Capture immutable drawing inputs on the UI actor before dispatching work.
+    open func makeDrawing() -> DanmakuDrawing? { nil }
+
     open func didDisplay(_ finished: Bool) {}
 
     public var displayAsync = true {
         didSet {
             guard let layer = layer as? DanmakuAsyncLayer else { return }
-            layer.displayAsync = oldValue
+            layer.displayAsync = displayAsync
         }
     }
 }
@@ -53,15 +56,15 @@ extension DanmakuCell {
 
     func setupLayer() {
         guard let layer = layer as? DanmakuAsyncLayer else { return }
+        layer.bindDisplayBridge()
 
         layer.willDisplay = { [weak self] layer in
             guard let strongSelf = self else { return }
             strongSelf.willDisplay()
         }
 
-        layer.displaying = { [weak self] context, size, isCancelled in
-            guard let strongSelf = self else { return }
-            strongSelf.displaying(context, size, isCancelled())
+        layer.prepareDrawing = { [weak self] in
+            self?.makeDrawing()
         }
 
         layer.didDisplay = { [weak self] layer, finished in

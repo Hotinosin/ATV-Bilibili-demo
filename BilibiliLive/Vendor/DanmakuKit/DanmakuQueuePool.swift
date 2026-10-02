@@ -7,6 +7,7 @@
 
 import Foundation
 
+@MainActor
 class DanmakuQueuePool {
     public let name: String
 

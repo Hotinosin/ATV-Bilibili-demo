@@ -25,6 +25,13 @@
 - Navigation customization, its UI factory, and the danmaku filter cache are main-actor isolated. Filter response values explicitly conform to Sendable.
 - Settings snapshot section identifiers are immutable Sendable values; mutable cell callbacks belong to MainActor, with nonisolated hashing based only on immutable titles.
 - Stage 3 Release complete-check build passed. The Swift 6 settings check covers defaults, persistence, 100 concurrent history updates and snapshot model Sendable/hash behavior.
+- DanmakuTrack's UIKit operations and animation delegate conformances are main-actor isolated; stage 4 complete-check Release build passed with its former track diagnostics absent.
+- Feed supplementary-view configuration is main-actor isolated; its main-queue notification explicitly enters MainActor.
+- Async drawing cancellation generations now use a Mutex rather than unsynchronized Int32 reads/writes. A Swift 6 check validates 10000 concurrent increments without lost updates.
+- Async text drawing now captures immutable text/font/color/style inputs on MainActor. Workers no longer read UIView cell/model state; weak completion callbacks return layer updates to MainActor.
+- The legacy CALayer display callback uses a Sendable main-actor bridge installed by its owning cell. No unchecked Sendable exemption was added.
+- The actual layer, queue, cell and text drawing sources compile under Swift 6 with the tvOS SDK. Their standalone rendering harness passed on the booted tvOS 27 simulator, including background snapshot rendering after model reuse, cancellation and synchronous display.
+- Stage 5 complete-check Release build passed with no diagnostics in the modified drawing/track files. The CALayer subclass itself is not declared Sendable; only the actor-bound bridge and immutable worker closure cross the legacy callback boundary.
 
 ## Remaining
 
@@ -33,7 +40,7 @@
 - Network generic results, signing/account/session state and response models.
 - Live websocket/provider and casting socket/server ownership.
 - Feed diffable identifiers, headers and UI callback annotations.
-- Danmaku async rendering, track state, timers and mask workers.
+- Remaining danmaku model/provider ownership, timers and mask workers.
 - Switch app configurations to Swift 6 after diagnostic cleanup; run all verification gates above.
 
 Strict-concurrency diagnostics are compile-time evidence, not proof of a measured performance gain or a resolved playback memory leak.

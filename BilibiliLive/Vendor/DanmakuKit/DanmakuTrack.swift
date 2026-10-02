@@ -11,6 +11,7 @@ let MAX_FLOAT_X = CGFloat.infinity / 2.0
 
 // MARK: DanmakuTrack
 
+@MainActor
 protocol DanmakuTrack {
     var positionY: CGFloat { get set }
 
@@ -55,7 +56,7 @@ let DANMAKU_CELL_KEY = "DANMAKU_CELL_KEY"
 
 // MARK: DanmakuFloatingTrack
 
-class DanmakuFloatingTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
+class DanmakuFloatingTrack: NSObject, DanmakuTrack, @MainActor CAAnimationDelegate {
     var positionY: CGFloat = 0 {
         didSet {
             for cell in cells {
@@ -234,7 +235,7 @@ class DanmakuFloatingTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
 
 // MARK: DanmakuVerticalTrack
 
-class DanmakuVerticalTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
+class DanmakuVerticalTrack: NSObject, DanmakuTrack, @MainActor CAAnimationDelegate {
     var positionY: CGFloat = 0 {
         didSet {
             for cell in cells {
@@ -370,6 +371,7 @@ class DanmakuVerticalTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
     }
 }
 
+@MainActor
 func prepare(danmaku: DanmakuCell) {
     danmaku.animationTime = 0
     danmaku.animationBeginTime = 0

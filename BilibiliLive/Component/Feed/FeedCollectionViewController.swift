@@ -51,15 +51,16 @@ struct DisplayOverlay {
     }
 }
 
+@MainActor
 struct FeedHeaderConfig {
     let elementKind: String
     let estimatedHeight: CGFloat
-    let viewProvider: (UICollectionView, String, IndexPath) -> UICollectionReusableView?
+    let viewProvider: @MainActor (UICollectionView, String, IndexPath) -> UICollectionReusableView?
 
     init<T: UICollectionReusableView>(
         viewType: T.Type,
         estimatedHeight: CGFloat = 44,
-        configure: @escaping (T, IndexPath) -> Void
+        configure: @escaping @MainActor (T, IndexPath) -> Void
     ) {
         elementKind = String(describing: viewType)
         self.estimatedHeight = estimatedHeight
@@ -292,7 +293,7 @@ class FeedCollectionViewController: UIViewController {
         collectionView.backgroundColor = .clear
 
         NotificationCenter.default.addObserver(forName: EVENT_COLLECTION_TO_TOP, object: nil, queue: .main) { [weak self] _ in
-            self?.handleMenuPress()
+            MainActor.assumeIsolated { self?.handleMenuPress() }
         }
     }
 

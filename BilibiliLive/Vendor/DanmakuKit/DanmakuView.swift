@@ -66,7 +66,7 @@ public enum DanmakuStatus {
 }
 
 /// The number of queues to draw the danmaku. If you want to change it, you must do so before the danmakuView is first created.
-public var DRAW_DANMAKU_QUEUE_COUNT = 16
+@MainActor public var DRAW_DANMAKU_QUEUE_COUNT = 16
 
 public class DanmakuView: UIView {
     public weak var delegate: DanmakuViewDelegate?

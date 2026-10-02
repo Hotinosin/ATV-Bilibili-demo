@@ -13,6 +13,7 @@ class SponsorSkipPlugin: NSObject, CommonPlayerPlugin {
     private let duration: Double
     private var observers = [Any]()
     private weak var playerVC: AVPlayerViewController?
+    private var loadTask: Task<Void, Never>?
 
     private var set = false
 
@@ -23,22 +24,25 @@ class SponsorSkipPlugin: NSObject, CommonPlayerPlugin {
 
     func loadClips() async {
         do {
-            clipInfos = try await SponsorBlockRequest.getSkipSegments(bvid: bvid)
-            clipInfos = clipInfos.filter {
+            let segments = try await SponsorBlockRequest.getSkipSegments(bvid: bvid)
+            guard !Task.isCancelled else { return }
+            clipInfos = segments.filter {
                 abs(duration - $0.videoDuration) < 4
             }
 
             Logger.debug("[SponsorBlockRequest] get segs: \(clipInfos.map { "\($0.start)-\($0.end)" }.joined(separator: ","))")
-            if !set, let player = await playerVC?.player {
+            if !set, let player = playerVC?.player {
                 set = true
                 sendClipToPlayer(player: player)
             }
         } catch {
+            guard !Task.isCancelled else { return }
             print(error)
         }
     }
 
     func sendClipToPlayer(player: AVPlayer) {
+        playerDidCleanUp(player: player)
         for clip in clipInfos {
             let start: CMTime
             let end: CMTime
@@ -55,36 +59,42 @@ class SponsorSkipPlugin: NSObject, CommonPlayerPlugin {
                 buttonText = "跳过广告"
             }
 
-            let skipAction = { [weak player, weak self] in
+            let skipAction: @MainActor @Sendable () -> Void = { [weak player, weak self] in
                 player?.seek(to: CMTime(seconds: Double(clip.end), preferredTimescale: 1), toleranceBefore: .zero, toleranceAfter: .zero)
                 self?.playerVC?.contextualActions = []
             }
 
             let startObserver = player.addBoundaryTimeObserver(forTimes: [NSValue(time: start)], queue: .main) {
                 [weak self] in
-                guard let self = self else { return }
-                let action: UIAction
-                let identifier = UIAction.Identifier(clip.UUID)
-                if autoSkip {
-                    action = UIAction(title: buttonText, identifier: identifier) { [weak self] _ in
-                        self?.playerVC?.contextualActions = []
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let action: UIAction
+                    let identifier = UIAction.Identifier(clip.UUID)
+                    if autoSkip {
+                        action = UIAction(title: buttonText, identifier: identifier) { [weak self] _ in
+                            MainActor.assumeIsolated { self?.playerVC?.contextualActions = [] }
+                        }
+                    } else {
+                        action = UIAction(title: buttonText, identifier: identifier) { _ in
+                            MainActor.assumeIsolated { skipAction() }
+                        }
                     }
-                } else {
-                    action = UIAction(title: buttonText, identifier: identifier) { _ in skipAction() }
+                    self.playerVC?.contextualActions = [action]
                 }
-                playerVC?.contextualActions = [action]
             }
             observers.append(startObserver)
 
             let endObserver = player.addBoundaryTimeObserver(forTimes: [NSValue(time: end)], queue: .main) {
                 [weak self] in
-                guard let self = self else { return }
-                if let action = playerVC?.contextualActions.first,
-                   action.identifier.rawValue == clip.UUID, autoSkip
-                {
-                    skipAction()
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if let action = self.playerVC?.contextualActions.first,
+                       action.identifier.rawValue == clip.UUID, autoSkip
+                    {
+                        skipAction()
+                    }
+                    self.playerVC?.contextualActions = []
                 }
-                playerVC?.contextualActions = []
             }
             observers.append(endObserver)
         }
@@ -92,8 +102,9 @@ class SponsorSkipPlugin: NSObject, CommonPlayerPlugin {
 
     func playerDidLoad(playerVC: AVPlayerViewController) {
         self.playerVC = playerVC
-        Task {
-            await loadClips()
+        loadTask?.cancel()
+        loadTask = Task { [weak self] in
+            await self?.loadClips()
         }
     }
 
@@ -110,4 +121,12 @@ class SponsorSkipPlugin: NSObject, CommonPlayerPlugin {
         }
         observers.removeAll()
     }
+
+    func playerWillCleanUp(playerVC: AVPlayerViewController) {
+        loadTask?.cancel()
+        loadTask = nil
+        self.playerVC = nil
+    }
+
+    deinit { loadTask?.cancel() }
 }

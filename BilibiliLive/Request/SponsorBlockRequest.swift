@@ -10,7 +10,7 @@ import CryptoKit
 import Foundation
 
 enum SponsorBlockRequest {
-    class SkipSegment: Codable {
+    struct SkipSegment: Codable, Sendable {
         let segment: [Double]
         let category: String
         let UUID: String
@@ -37,7 +37,7 @@ enum SponsorBlockRequest {
     static let sponsorBlockAPI = "https://bsbsb.top/api/skipSegments/"
 
     static func getSkipSegments(bvid: String) async throws -> [SkipSegment] {
-        class Infos: Codable {
+        struct Infos: Codable, Sendable {
             let segments: [SkipSegment]
             let videoID: String
         }

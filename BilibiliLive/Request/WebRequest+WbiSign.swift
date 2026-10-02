@@ -9,6 +9,7 @@ import Alamofire
 import CryptoKit
 import Foundation
 import SwiftyJSON
+import Synchronization
 
 extension WebRequest {
     static func addWbiSign(method: HTTPMethod = .get,
@@ -44,8 +45,12 @@ extension WebRequest {
     // https://github.com/SocialSisterYi/bilibili-API-collect/blob/master/docs/misc/sign/wbi.md#Swift
     private static func biliWbiSign(param: String, completion: @escaping (String?) -> Void) {
         // WebId Cache
-        class WebIdCache {
-            var webId: String?
+        final class WebIdCache: Sendable {
+            private let storage = Mutex<String?>(nil)
+            var webId: String? {
+                get { storage.withLock { $0 } }
+                set { storage.withLock { $0 = newValue } }
+            }
 
             static let shared = WebIdCache()
         }
@@ -136,9 +141,10 @@ extension WebRequest {
         }
 
         func getWbiKeys(completion: @escaping (Result<(imgKey: String, subKey: String, refresh: Bool), Error>) -> Void) {
-            if let imgKey = WbiKeysCache.shared.imgKey,
-               let subKey = WbiKeysCache.shared.subKey,
-               let lastUpdate = WbiKeysCache.shared.lastUpdate,
+            let cached = WbiKeysCache.shared.snapshot
+            if let imgKey = cached.imgKey,
+               let subKey = cached.subKey,
+               let lastUpdate = cached.lastUpdate,
                Date().timeIntervalSince(lastUpdate) < 60 * 60 * 2,
                Calendar.current.isDate(Date(), inSameDayAs: lastUpdate)
             {
@@ -159,9 +165,7 @@ extension WebRequest {
                     let subURL = json["data"]["wbi_img"]["sub_url"].string ?? ""
                     let imgKey = imgURL.components(separatedBy: "/").last?.components(separatedBy: ".").first ?? ""
                     let subKey = subURL.components(separatedBy: "/").last?.components(separatedBy: ".").first ?? ""
-                    WbiKeysCache.shared.imgKey = imgKey
-                    WbiKeysCache.shared.subKey = subKey
-                    WbiKeysCache.shared.lastUpdate = Date()
+                    WbiKeysCache.shared.update(imgKey: imgKey, subKey: subKey)
                     completion(.success((imgKey, subKey, true)))
                 case let .failure(error):
                     completion(.failure(error))
@@ -224,19 +228,25 @@ extension WebRequest {
 
     // MARK: - WbiKeys Cache
 
-    class WbiKeysCache {
-        var imgKey: String?
-        var subKey: String?
-        var lastUpdate: Date?
+    final class WbiKeysCache: Sendable {
+        struct State: Sendable {
+            var imgKey: String?
+            var subKey: String?
+            var lastUpdate: Date?
+        }
+        private let storage = Mutex(State())
+        var snapshot: State { storage.withLock { $0 } }
 
         static let shared = WbiKeysCache()
 
         private init() {}
 
+        func update(imgKey: String, subKey: String) {
+            storage.withLock { $0 = State(imgKey: imgKey, subKey: subKey, lastUpdate: Date()) }
+        }
+
         func clear() {
-            imgKey = nil
-            subKey = nil
-            lastUpdate = nil
+            storage.withLock { $0 = State() }
         }
     }
 }

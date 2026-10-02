@@ -39,6 +39,9 @@
 - Stage 7 clip ownership: ClipInfo is an immutable Sendable value. Skip history belongs to each main-actor player plugin, not the cached API response. Main-queue boundary callbacks explicitly enter MainActor; repeated start hooks remove old observers before registering replacements. Release complete-check build passed without clip-plugin diagnostics. The actual model/plugin compile in Swift 6 with deterministic AVPlayer stubs, checking independent player skip histories, manual skip and observer cleanup; real playback integration remains a final gate.
 - Playback response models, all their stored nested values, PlayInfo and PlayContextSnapshot now have checked Sendable conformances. Release complete-check build passed without PlayContextCache diagnostics. The actual model graph compiles in Swift 6; regression checks cover decoding, history time conversion and independent chapter/play-info copies.
 
+- Stage 8 signing cache boundary: WBI key pairs and timestamps are read/written atomically through a Mutex; web IDs use synchronized storage. Both cache implementations have checked Sendable conformance. The Release complete-check build passed. Their actual source passes Swift 6 compilation and 10000 concurrent updates/clears, checking coherent snapshots. Signing callbacks and request boundaries still require migration.
+- Sponsor segment responses are checked Sendable values. The main-actor plugin records/cancels its load task on teardown, checks cancellation before installing results, isolates main-queue callbacks and replaces old boundary observers. Release complete-check build passed without sponsor request/plugin diagnostics. The actual plugin passes Swift 6 checks with deterministic player/network stubs for auto/manual skip, cancel-skip and teardown cancellation. All 12 regression scripts passed.
+
 ## Remaining
 
 - Other persisted state outside Settings (account/session and filtering/network workers).

@@ -12,6 +12,24 @@
 
 ## Current progress
 
+- Concurrency implementation batch is archived in local commit ba63339. Swift 6 Debug/Release Simulator and unsigned Apple TV Release all built successfully; device log is `/tmp/atv-swift6-device-build.log`. Simulator installation/launch succeeded and the screenshot `/tmp/atv-swift6-launch.png` confirms live recommendation content is displayed. This startup check does not claim playback, remote-focus or long-duration performance acceptance. No commits have been pushed.
+
+- Swift 6 Release and Debug tvOS Simulator Xcode builds passed (`/tmp/atv-swift6-release-build.log`, `/tmp/atv-swift6-debug-build.log`). Neither reports application-source warnings; AppIntents metadata extraction only reports the unused-framework tool notice. All `scripts/check-*.rb` passed in `/tmp/atv-swift6-phase-regression.log`. Device Release, simulator end-to-end acceptance and milestone commit remain pending.
+
+### SwiftUI implementation inventory
+
+- Settings: migrate the complete two-column screen through UIHostingController, reuse existing setting keys, section/item definitions and action handling. Native SwiftUI buttons/toggles own focus and accessibility; preserve the separate fixed heading and clipped scroll viewport. No new persistence layer.
+- Cinema filters: migrate the horizontal filter rows, keeping existing API-derived options, cumulative filtering, unselected initial featured ordering, reset action and scrolling supplementary-header ownership. The reusable UIKit grid remains the parent.
+- Seasons: share one SwiftUI horizontal selection row across detail and playback info screens. Preserve latest-first sorting, selected season and episode loading; retain AVKit controllers.
+- Player information/comments: migrate presentation at full-panel boundaries, retaining existing API models, playback actions, comment-detail navigation and timestamps. Do not convert attributed-comment parsing or video playback infrastructure into view state.
+- Sidebar/video grids: retain UIKit focus environments, compositional/diffable layouts and existing navigation unless measured or functional evidence justifies replacement. Existing SwiftUI banner demonstrates the hosting bridge already used in this repository.
+- Each complete screen receives one consolidated build and focus/navigation acceptance batch. Native worker checks alone do not close UI acceptance gates.
+
+- Current application-only Swift 6 code-generation probe passed with an empty diagnostic log (`/tmp/atv-swift6-resource-final.log`). Both application configurations now use Swift 6; complete Xcode configuration builds remain pending. Dependency language settings are not overridden globally.
+- Resource-loader configuration is now constructor-only. Its subtitle cache and CDN diagnostic host use Mutex, while SIDX remains actor-owned. Invalid playlist indices and malformed subtitle redirects fail requests rather than trapping or leaving them pending. The native concurrent state check passes 10000 updates. The unchecked NSObject delegate invariant is documented at its declaration, not used to exempt unsynchronized runtime state.
+- Login generation checks reject late QR/verification responses after disappearance; timers are replaced and stopped at their polling limit. Logger state is Mutex-owned. Current casting, callback and Protobuf batches build successfully in complete-concurrency mode; all regression scripts passed before the resource-loader follow-up.
+- NVA session versions/frame construction/writes are serialized; native socket and malformed-frame checks pass. Swifter owns socket close, and sessions reject queued writes after finish. Actual casting shutdown integration remains pending, including the dependency's possible in-progress write/close overlap; standalone checks are not end-to-end acceptance.
+
 - Pre-migration application changes are archived separately in commit c9694bd. Later commits contain migration work only.
 
 - Baseline: Swift 5 language mode, Swift 6.4 compiler; complete concurrency audit built successfully with 620 unique warning locations.
@@ -65,6 +83,71 @@
 - Stage 17 playback logging timer: its native main-run-loop callback explicitly enters MainActor before reading player diagnostics. The extracted production start/stop implementation passes Swift 6 runtime checks for main-thread ticks, duplicate-start guard and no ticks after stop. Release complete-check build passed; mask-worker ownership remains pending and was not declared thread-safe merely to suppress diagnostics.
 
 - Stage 18 mask UI boundary: getMask and its Sendable completion explicitly belong to MainActor in the protocol and both providers. The plugin's guaranteed main-queue periodic observer enters MainActor, and isolated deinit calls the existing cleanup path to remove its observer/output and stop the provider. Release complete-check build and all 20 checks passed. The actual plugin/common protocol compile under Swift 6 with native tvOS frameworks and a test settings publisher; a native tvOS Simulator AVPlayer harness verifies player replacement, provider stop and mask removal on release. Provider internals, including Vision worker captures and network mask tasks, still have diagnostics and are not yet migrated.
+
+## Updated execution goal
+
+Complete the Swift 6 concurrency migration, then migrate suitable UI surfaces to native SwiftUI in verified batches. Preserve existing functionality, tvOS remote focus/navigation, persistent settings, playback history and original-resolution detail backgrounds. SwiftUI adoption is not itself evidence of improved performance; retain native UIKit/AVKit rendering where replacement would regress behavior or measured performance.
+
+### Phase 1: Playback worker ownership
+
+Status: in progress. Vision UI state and serial inference are being separated into MainActor provider / worker actor, with stop cancellation and discarded late results. This batch has not passed its validation gate and is not committed; network-mask and danmaku workers still need migration before the planned combined test round.
+
+Implementation progress: network-mask parsing now runs in a decoder actor and sends immutable frame paths to MainActor per segment; malformed input checks replace forced decoding. Video danmaku state belongs to MainActor, tracked segment tasks are cancelled on stop/seeks, and generation checks reject stale responses even when the CID is reused. The plugin explicitly stops its provider on final player cleanup. Live socket callbacks and deterministic cancellation/lifecycle checks remain before the Phase 1 validation round.
+
+Partial validation: `/tmp/atv-phase1-build.log` records a successful complete-concurrency Release simulator build. It exposed a non-Sendable CGPath diagnostic; MaskFrame now owns an immutable copy with a narrowly documented unchecked conformance, pending rebuild validation. Actual live and network-mask header checks pass under Swift 6; live headers reject truncated/invalid-length packets and use unaligned-safe reads. Live connection generations reject callbacks after stop, timers explicitly enter their guaranteed main-run-loop actor, and stop clears all connection/timer references. Live decompression still runs on MainActor and must move to a serial worker before Phase 1 is complete. Simulator lifecycle acceptance and the full regression result remain pending; this batch is not committed.
+
+- Finish Vision/network mask workers and video/live danmaku provider ownership together: immutable worker inputs/results, cancellation, bounded caches and no late UI updates after stop or player replacement.
+- Gate: one complete-concurrency Release build, relevant worker/lifecycle regression checks and simulator playback/danmaku on-off/exit smoke checks. Commit the verified batch.
+
+Phase 1 follow-up: live decompression/JSON parsing now belongs to a serial actor; a single cancellable consumer preserves packet order and transfers only Sendable text values to MainActor. Its input stream retains at most 32 recent packets, intentionally dropping oldest pending packets under overload. Nested decompression is limited to 16 levels; adjacent packets are traversed iteratively. `/tmp/atv-phase1-worker-build.log` records BUILD SUCCEEDED without diagnostics in live/Vision/network-mask providers. The final adjacent-packet loop refinement has passed the actual header check but awaits build/lifecycle verification. The preceding full regression run passed. No Phase 1 acceptance commit yet.
+
+Further evidence: `/tmp/atv-phase1-final-build.log` records BUILD SUCCEEDED after the iterative packet traversal change. `ruby scripts/check-live-decoder.rb --simulator` compiles the actual decoder, Brotli helper and header in Swift 6 against installed SwiftyJSON, then runs on tvOS Simulator: ordinary/super-chat values, 40 adjacent packets in order and truncated packet rejection pass. This deterministic test is not a real live-network or end-to-end playback acceptance test.
+
+Lifecycle follow-up: network mask delivery now also checks its load generation, and Vision resets cached layout/path contents on output replacement and rebuilds padding when the destination frame changes. `/tmp/atv-phase1-lifecycle-build.log` records BUILD SUCCEEDED; danmaku cache checks pass. The native mask plugin simulator harness passed player replacement and isolated teardown. Simulator UI control is not exposed by the current computer-use inventory, so full remote-navigation/playback acceptance remains pending, not inferred from harness results.
+
+### Phase 2: Remaining infrastructure
+
+Status: implementation started while Phase 1 end-to-end acceptance remains pending. MainActor now owns the settings Published subscription registry/initializer, collection cell-provider closure, playback info-controller sorting and AVInfoPanel hook entry. `ruby scripts/check-swift6-ui-helpers.rb --simulator` compiles the actual helpers in Swift 6 with native tvOS frameworks and verifies persisted defaults/updates and info-tab ordering on Simulator. These changes are not a completed Phase 2 gate or a committed batch; casting/protobuf and remaining callbacks still need migration.
+
+Casting inspection found NVA protocol versions shared between network reads and UI sends. The sequence now uses Mutex<UInt32> with an atomic wrapping increment, the write queue is immutable, unused timer code is removed, and scalar/string frames conform to Sendable. Socket ownership and ordered packet construction/writes remain unresolved; NVASession has not been declared Sendable merely to silence its capture warning. The actual sequence check covers 10000 concurrent increments and UInt32 overflow.
+
+NVA trust-boundary follow-up: actual frame parsing rejects invalid parameter counts, short integer fields, invalid UTF-8 and control JSON over 1 MiB before allocation. Sending replies/commands no longer forces JSON or peer-facing action encoding. `ruby scripts/check-nva-frame.rb` compiles/runs the production parser under Swift 6 with a deterministic byte-source stub; valid commands and malformed/truncated/oversized input checks pass. This does not test real sockets or establish casting acceptance.
+
+Outgoing NVA versions are now assigned inside the serial write queue, together with packet construction and writing, rather than before enqueue. `ruby scripts/check-nva-write-order.rb` executes the actual queued writer with a Sendable in-memory socket stub and checks 1000 concurrent sends arrive with contiguous ordered versions and unchanged framing. Real Swifter Socket ownership remains unresolved; this harness does not claim NVASession itself is Swift 6 ready. Write failures are logged rather than silently swallowed.
+
+Protobuf name maps: all 14 legacy dictionary initializers in dm.pb.swift/dmView.pb.swift now use the installed generator's bytecode format (format 0, same-name instructions and field-number deltas). Existing names/numbers, message storage and wire decoders are unchanged; this is a runtime-support update, not claimed whole-schema regeneration because original .proto files are absent. `ruby scripts/check-swift6-protobuf.rb --simulator` compiles the actual models in Swift 6 without deprecated name-map diagnostics and passes binary/JSON/text round trips, the noncontiguous animation/colorful fields, enum value 60001 and config copy isolation. Whole-project Phase 2 gate remains pending.
+
+- Finish casting socket/server boundaries, remaining UI callbacks, login lifecycle, shared state and obsolete generated protobuf code. Preserve request signing and account behavior.
+- Gate: one complete-concurrency Release build, relevant transport/account/UI checks and simulator navigation/login/casting checks where available. Record unavailable real-device checks explicitly; commit the verified batch.
+
+### Phase 3: Full Swift 6 switch
+
+- Change both app configurations to Swift 6, resolve full-project errors without global diagnostic suppression, and audit local packages/dependencies against the app's actual compiler and deployment target.
+- Gate: Debug and Release simulator builds, Apple TV Release build, all regression checks and a single end-to-end simulator smoke run. Archive a verified Swift 6 baseline before SwiftUI changes.
+
+### Phase 4: SwiftUI inventory and first screen
+
+- Inventory existing SwiftUI/UIKit screens, reusable state, custom focus behavior and deployment constraints. Mark each surface migrate/bridge/retain with a concrete reason.
+- Migrate the settings screen first, including its existing two-column layout, app icon, sections, switches and value selectors. Reuse current preference storage; keep navigation/account actions compatible through a minimal hosting boundary.
+- Gate: one build and settings-specific tests for persistence, initial focus, directional navigation, scrolling limits, return navigation and matching visual appearance on tvOS Simulator. Commit the screen as one batch.
+
+### Phase 5: Remaining suitable UI
+
+- Migrate simple account/login presentation, filter/season selectors and textual information/comment surfaces in screen-sized batches after the inventory confirms suitability. Preserve loading/error states, selection, focus and pagination.
+- Evaluate sidebar/top tabs and video grids separately: migrate when the prototype preserves remote focus, scrolling, image loading and performance; otherwise retain the native component behind a minimal SwiftUI bridge and document why. Do not add parallel permanent implementations without a specific need.
+- Keep AVPlayerViewController, resource loading, danmaku/Vision drawing and performance-sensitive native layers unless a replacement is independently proven necessary and equivalent.
+- Gate per screen-sized batch: one build, relevant regression checks and simulator visual/focus checks. Run the entire suite only for a shared-core change or milestone, not every UI edit.
+
+### Phase 6: Final whole-project acceptance
+
+- Audit concurrency/deprecations, unused old UI code, task/observer cleanup, repository artifacts and original-resolution cover paths. Remove superseded code only after its replacement is validated.
+- Gate: Debug/Release simulator and Apple TV Release builds, all regression checks, end-to-end navigation/playback/history/episode-season/settings smoke checks and reproducible idle/playback memory/CPU observations. Report runtime/device/network coverage gaps and any justified UIKit retention. Do not claim performance gains without measurements.
+
+### Testing cadence
+
+- Implement one cohesive phase or screen-sized batch before its planned validation round. Do not run a full build or full suite after every individual edit.
+- During implementation, use targeted compilation/checks only to resolve a concrete uncertain boundary or failure. Following a failed gate, rerun the failed check; repeat broader checks only when the repair touches their shared dependencies.
+- Record each batch's scope, test results and remaining risks. Commit only verified batches, keeping pre-migration and milestone baselines separate. Swift 6 conversion remains ahead of SwiftUI screen migration.
 
 ## Remaining
 

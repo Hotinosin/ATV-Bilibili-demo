@@ -54,10 +54,12 @@
 - Stage 12 account state: AccountManager belongs to MainActor; account/profile/token/stored-cookie values have checked Sendable conformances. MainActor updates an atomic token snapshot on initial storage load and active-state persistence. Network token reads use that snapshot after AppDelegate's existing bootstrap, rather than accessing the mutable account array. Cookie batch mutation/backup belongs to MainActor. API response handling enters MainActor before authentication-failure/account updates. Release complete-check build passed without AccountManager/CookieManager diagnostics. Actual account source passes Swift 6 runtime checks with isolated test preferences and profile/cookie stubs for registration, switching, removal, persistence writes and concurrent token reads. Real login/token-refresh integration remains a final gate.
 - QR/login responses are checked Sendable values; QR and polling callbacks are explicitly MainActor/Sendable. Cancellable request completion closures are explicitly Sendable. Release complete-check build passed. The account regression also compiles the actual login response graph in Swift 6 and verifies snake-case decoding. Generic result transfer and generic metatype constraints are still pending.
 
+- Stage 13 continuation boundary: cancellableRequest now requires a checked Sendable result. Async JSON/model requests transfer raw Data through the continuation and decode after receipt, with sending results and SendableMetatype constraints rather than unchecked model conformances. Callback and async paths share business-error parsing. Release complete-check build and all 18 regression scripts passed. Extracted production Swift 6 checks cover background responses, async JSON/non-Sendable model ownership, ignored async results and status/network/decode failures using deterministic transport/JSON stubs. This does not establish full request-layer readiness or real-network integration; API and protobuf paths remain.
+
 ## Remaining
 
-- Other persisted state outside Settings (account/session and filtering/network workers).
-- Network generic results, signing/account/session state and response models.
+- Other mutable state in filtering/network workers.
+- API generic results, protobuf models and remaining network response boundaries.
 - Live websocket/provider and casting socket/server ownership.
 - Feed diffable identifiers, headers and UI callback annotations.
 - Remaining danmaku model/provider ownership, timers and mask workers.

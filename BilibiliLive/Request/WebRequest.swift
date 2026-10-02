@@ -82,7 +82,7 @@ final class RequestCancellation: Sendable {
 }
 
 enum WebRequest {
-    private static func cancellableRequest<T>(
+    private static func cancellableRequest<T: Sendable>(
         _ operation: (RequestCancellation, @escaping @Sendable (Result<T, RequestError>) -> Void) -> Void
     ) async throws -> T {
         let cancellation = RequestCancellation()
@@ -219,26 +219,13 @@ enum WebRequest {
             MainActor.callSafely {
                 switch response {
                 case let .success(data):
-                    let json = JSON(data)
-                    let errorCode = json["code"].intValue
-                    if errorCode != 0 {
-                        let message = json["message"].stringValue
-                        print(errorCode, message)
-
-                        // Handle captcha validation error (-352)
-                        if errorCode == -352 {
-                            Logger.warn("WbiSign error (code=-352), clearing cache. URL: \(requestDescription)")
-                            WbiKeysCache.shared.clear()
-                        }
-
-                        complete?(.failure(.statusFail(code: errorCode, message: message)))
-                        return
+                    do {
+                        complete?(.success(try parseJSONResponse(data, dataObj: dataObj, requestDescription: requestDescription)))
+                    } catch let error as RequestError {
+                        complete?(.failure(error))
+                    } catch {
+                        complete?(.failure(.decodeFail(message: error.localizedDescription)))
                     }
-                    let dataj = json[dataObj]
-                    #if DEBUG
-                        print("\(requestDescription) response: \(json)")
-                    #endif
-                    complete?(.success(dataj))
                 case let .failure(err):
                     complete?(.failure(err))
                 }
@@ -246,7 +233,25 @@ enum WebRequest {
         }
     }
 
-    static func request<T: Decodable>(method: HTTPMethod = .get,
+    private static func parseJSONResponse(_ data: Data, dataObj: String, requestDescription: String) throws -> sending JSON {
+        let json = JSON(data)
+        let errorCode = json["code"].intValue
+        if errorCode != 0 {
+            let message = json["message"].stringValue
+            print(errorCode, message)
+            if errorCode == -352 {
+                Logger.warn("WbiSign error (code=-352), clearing cache. URL: \(requestDescription)")
+                WbiKeysCache.shared.clear()
+            }
+            throw RequestError.statusFail(code: errorCode, message: message)
+        }
+        #if DEBUG
+            print("\(requestDescription) response: \(json)")
+        #endif
+        return json[dataObj]
+    }
+
+    static func request<T: Decodable & SendableMetatype>(method: HTTPMethod = .get,
                                       url: URLConvertible,
                                       parameters: Parameters = [:],
                                       headers: [String: String]? = nil,
@@ -308,23 +313,40 @@ enum WebRequest {
     static func requestJSON(method: HTTPMethod = .get,
                             url: URLConvertible,
                             parameters: Parameters = [:],
-                            headers: [String: String]? = nil) async throws -> JSON
+                            headers: [String: String]? = nil) async throws -> sending JSON
     {
-        return try await cancellableRequest { cancellation, completion in
-            requestJSON(method: method, url: url, parameters: parameters, headers: headers, cancellation: cancellation, complete: completion)
-        }
+        return try await requestJSONValue(method: method, url: url, parameters: parameters, headers: headers, dataObj: "data", noCookie: false)
     }
 
-    static func request<T: Decodable>(method: HTTPMethod = .get,
+    private static func requestJSONValue(method: HTTPMethod, url: URLConvertible, parameters: Parameters,
+                                         headers: [String: String]?, dataObj: String, noCookie: Bool) async throws -> sending JSON
+    {
+        let data: Data = try await cancellableRequest { cancellation, completion in
+            requestData(method: method, url: url, parameters: parameters, headers: headers, noCookie: noCookie, cancellation: cancellation, complete: completion)
+        }
+        return try parseJSONResponse(data, dataObj: dataObj, requestDescription: String(describing: url))
+    }
+
+    static func request<T: Decodable & SendableMetatype>(method: HTTPMethod = .get,
                                       url: URLConvertible,
                                       parameters: Parameters = [:],
                                       headers: [String: String]? = nil,
                                       decoder: JSONDecoder? = nil,
                                       noCookie: Bool = false,
-                                      dataObj: String = "data") async throws -> T
+                                      dataObj: String = "data") async throws -> sending T
     {
-        return try await cancellableRequest { cancellation, completion in
-            request(method: method, url: url, parameters: parameters, headers: headers, decoder: decoder, dataObj: dataObj, noCookie: noCookie, cancellation: cancellation, complete: completion)
+        let json: JSON
+        do {
+            json = try await requestJSONValue(method: method, url: url, parameters: parameters, headers: headers, dataObj: dataObj, noCookie: noCookie)
+        } catch {
+            Logger.warn("request fail: \(error)")
+            throw error
+        }
+        do {
+            return try (decoder ?? JSONDecoder()).decode(T.self, from: json.rawData())
+        } catch {
+            Logger.warn("decode fail: \(error)")
+            throw RequestError.decodeFail(message: error.localizedDescription + String(describing: error))
         }
     }
 

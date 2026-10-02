@@ -3,6 +3,12 @@ require 'open3'
 root = File.expand_path('..', __dir__)
 source = File.read("#{root}/BilibiliLive/Request/WebRequest.swift")
 method = source[/    static func requestJSON\(.*?\n    }/m]
+parser = source[/    private static func parseJSONResponse\(.*?\n    }/m]
+async_json = source.scan(/    static func requestJSON\(.*?\n    }/m).last
+async_value = source[/    private static func requestJSONValue\(.*?\n    }/m]
+async_model = source.scan(/    static func request<T: Decodable & SendableMetatype>\(.*?\n    }/m).last
+transfer = source[/    private static func cancellableRequest<T: Sendable>\(.*?\n    }/m]
+token = source[/final class RequestCancellation:.*?\n}/m]
 error = source[/enum RequestError:.*?\n}/m]
 bridge = File.read("#{root}/BilibiliLive/Extensions/MainActor+Safe.swift")
 abort 'FAIL: JSON callback source missing' unless method && error
@@ -11,26 +17,29 @@ wrappers = %w[requestLikeStatus requestCoinStatus requestFavoriteStatus].map { |
 }.join("\n")
 swift = <<~SWIFT
   import Foundation
+  import Synchronization
   #{bridge}
   #{error}
   enum HTTPMethod { case get }
   typealias URLConvertible = String
   typealias Parameters = [String: Any]
-  final class RequestCancellation: Sendable {}
+  #{token}
   enum Logger { static func warn(_ message: String) {} }
   struct JSON {
       let value: Any
-      init(_ data: Data) { value = (try? JSONSerialization.jsonObject(with: data)) as Any }
+      init(_ data: Data) { value = (try? JSONSerialization.jsonObject(with: data)) ?? NSNull() }
       init(value: Any) { self.value = value }
-      subscript(_ key: String) -> JSON { JSON(value: (value as? [String: Any])?[key] as Any) }
+      subscript(_ key: String) -> JSON { JSON(value: (value as? [String: Any])?[key] ?? NSNull()) }
       var intValue: Int { value as? Int ?? 0 }
       var stringValue: String { value as? String ?? "" }
       var boolValue: Bool { value as? Bool ?? false }
+      func rawData() throws -> Data { try JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed) }
   }
-  @MainActor final class WbiKeysCache {
+  final class WbiKeysCache: Sendable {
       static let shared = WbiKeysCache()
-      var clears = 0
-      func clear() { clears += 1 }
+      private let count = Mutex(0)
+      var clears: Int { count.withLock { $0 } }
+      func clear() { count.withLock { $0 += 1 } }
   }
   enum WebRequest {
       enum EndPoint { static let likeStatus = "like" }
@@ -48,6 +57,11 @@ swift = <<~SWIFT
           DispatchQueue.global().async { complete(fail ? .failure(.networkFail) : .success(data)) }
       }
       #{method}
+      #{parser}
+      #{transfer}
+      #{async_json}
+      #{async_value}
+      #{async_model}
       #{wrappers}
   }
   for url in ["success", "status", "network"] {
@@ -65,6 +79,24 @@ swift = <<~SWIFT
       }
   }
   assert(WbiKeysCache.shared.clears == 1)
+  func checkAsyncRequests() async throws {
+  let asyncValue = try await WebRequest.requestJSON(url: "success")
+  assert(asyncValue["number"].intValue == 7)
+  final class Payload: Decodable { var number: Int }
+  let payload: Payload = try await WebRequest.request(url: "success")
+  assert(payload.number == 7)
+  do { let _: Payload = try await WebRequest.request(url: "status"); assertionFailure() }
+  catch RequestError.statusFail(let code, _) { assert(code == -352) }
+  catch { assertionFailure() }
+  _ = try await WebRequest.requestJSON(url: "success")
+  do { let _: Payload = try await WebRequest.request(url: "network"); assertionFailure() }
+  catch RequestError.networkFail { }
+  catch { assertionFailure() }
+  do { let _: Payload = try await WebRequest.request(url: "like"); assertionFailure() }
+  catch RequestError.decodeFail { }
+  catch { assertionFailure() }
+  }
+  try await checkAsyncRequests()
   await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
       WebRequest.requestLikeStatus(aid: 1) { value in
           assert(Thread.isMainThread && value); continuation.resume()
@@ -80,7 +112,7 @@ swift = <<~SWIFT
           assert(Thread.isMainThread && value); continuation.resume()
       }
   }
-  print("PASS: actual Swift 6 JSON callback, background success/status/network responses delivered on MainActor")
+  print("PASS: Swift 6 JSON callbacks on MainActor and async JSON/model ownership, success/status/network/decode failures")
 SWIFT
 output, status = Open3.capture2e('swift', '-swift-version', '6', '-module-cache-path', '/tmp/atv-performance-check-cache', '-', stdin_data: swift)
 puts output

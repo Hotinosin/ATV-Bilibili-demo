@@ -30,20 +30,16 @@ enum AVPlayerMetaUtils {
         ]
 
         if let pic = pic,
-           let resource = try? await KingfisherManager.shared.retrieveImage(
-               with: Kingfisher.ImageResource(downloadURL: pic),
-               options: [
-                   .onlyLoadFirstFrame,
-                   .processor(DownsamplingImageProcessor(size: CGSize(width: 640, height: 360))),
-               ]
+           let data = try? await KingfisherManager.shared.retrievePNGData(
+               url: pic, size: CGSize(width: 640, height: 360)
            ),
-           let data = resource.image.pngData(),
+           let image = UIImage(data: data),
            let item = createMetadataItem(for: .commonIdentifierArtwork, value: data)
         {
             guard !Task.isCancelled, player.currentItem === playerItem else { return }
             playerItem.externalMetadata.append(item)
 
-            let artwork = MPMediaItemArtwork(boundsSize: resource.image.size) { _ in resource.image }
+            let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
             nowPlayingInfo[MPMediaItemPropertyArtwork] = artwork
         }
 

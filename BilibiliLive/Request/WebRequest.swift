@@ -1254,7 +1254,7 @@ struct PlayerInfo: Codable {
         last_play_time / 1000
     }
 
-    class ViewPoint: Codable {
+    struct ViewPoint: Codable, Sendable {
         let type: Int
         let from: TimeInterval
         let to: TimeInterval

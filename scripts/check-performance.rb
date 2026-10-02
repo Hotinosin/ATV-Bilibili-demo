@@ -69,7 +69,7 @@ puts output
 abort 'FAIL: cancellation regression' unless status.success?
 
 chapters = File.read("#{root}/BilibiliLive/Component/Video/Plugins/BVideoInfoPlugin.swift")
-scheduling = chapters[/await withTaskGroup\(of: Void.self\) \{ group in.*?group.addTask \{/m]
+scheduling = chapters[/await withTaskGroup\(of: \(Int, Data\?\).self\) \{ group in.*?group.addTask \{/m]
 abort 'FAIL: chapter task scheduling missing' unless scheduling
 swift = <<~SWIFT
   import Foundation
@@ -83,15 +83,22 @@ swift = <<~SWIFT
   }
   let counts = Counts()
   let viewPoints = Array(0..<20)
+  struct Chapter { var imageData: Data? }
+  var chapters = Array(repeating: Chapter(), count: viewPoints.count)
   #{scheduling}
       _ = viewPoint
       await counts.start()
       try? await Task.sleep(nanoseconds: 1_000_000)
       await counts.stop()
+      return (index, Data([UInt8(index)]))
       }
+    }
+    for await (index, data) in group {
+      chapters[index].imageData = data
     }
   }
   await counts.verify()
+  assert(chapters.enumerated().allSatisfy { $0.element.imageData == Data([UInt8($0.offset)]) })
   print("PASS: all 20 chapters processed with at most three active tasks")
 SWIFT
 output, status = Open3.capture2e('swift', '-module-cache-path', '/tmp/atv-performance-check-cache', '-', stdin_data: swift)

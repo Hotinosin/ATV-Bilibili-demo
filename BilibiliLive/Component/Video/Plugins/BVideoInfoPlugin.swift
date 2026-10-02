@@ -7,7 +7,6 @@
 
 import AVKit
 import Kingfisher
-import Synchronization
 
 class BVideoInfoPlugin: NSObject, CommonPlayerPlugin {
     let title: String?
@@ -75,36 +74,40 @@ class BVideoInfoPlugin: NSObject, CommonPlayerPlugin {
 
     private func updatePlayerCharpter(viewPoints: [PlayerInfo.ViewPoint], player: AVPlayer) async {
         guard let playerItem = player.currentItem else { return }
-        await withTaskGroup(of: Void.self) { group in
+        var chapters = viewPoints
+        await withTaskGroup(of: (Int, Data?).self) { group in
             var pending = 0
-            for viewPoint in viewPoints {
+            for (index, viewPoint) in viewPoints.enumerated() {
                 guard !Task.isCancelled else { break }
                 if pending == 3 {
-                    await group.next()
+                    if let (index, data) = await group.next() {
+                        chapters[index].imageData = data
+                    }
                     pending -= 1
                 }
                 guard !Task.isCancelled else { break }
                 pending += 1
                 group.addTask {
-                    guard !Task.isCancelled, viewPoint.imageData == nil else { return }
-                    if let pic = viewPoint.imgUrl?.addSchemeIfNeed(),
-                       let result = try? await KingfisherManager.shared.retrieveImage(
-                           with: Kingfisher.ImageResource(downloadURL: pic),
-                           options: [
-                               .onlyLoadFirstFrame,
-                               .processor(DownsamplingImageProcessor(size: CGSize(width: 320, height: 180))),
-                           ]
-                       ),
-                       !Task.isCancelled,
-                       let data = autoreleasepool(invoking: { result.image.pngData() })
-                    {
-                        viewPoint.imageData = data
+                    guard !Task.isCancelled, viewPoint.imageData == nil else {
+                        return (index, viewPoint.imageData)
                     }
+                    if let pic = viewPoint.imgUrl?.addSchemeIfNeed(),
+                       let data = try? await KingfisherManager.shared.retrievePNGData(
+                           url: pic, size: CGSize(width: 320, height: 180)
+                       ),
+                       !Task.isCancelled
+                    {
+                        return (index, data)
+                    }
+                    return (index, nil)
                 }
+            }
+            for await (index, data) in group {
+                chapters[index].imageData = data
             }
         }
 
-        let metas = viewPoints.compactMap { convertTimedMetadataGroup(viewPoint: $0) }
+        let metas = chapters.map { convertTimedMetadataGroup(viewPoint: $0) }
 
         guard !Task.isCancelled else { return }
         MainActor.callSafely {
@@ -191,19 +194,26 @@ final class VideoOnlineCountPlugin: NSObject, CommonPlayerPlugin {
 }
 
 extension KingfisherManager {
-    func retrieveImage(with resource: Resource,
-                       options: KingfisherOptionsInfo? = nil) async throws -> RetrieveImageResult
+    @MainActor
+    func retrievePNGData(url: URL, size: CGSize) async throws -> Data?
     {
         let cancellation = RequestCancellation()
+        let download = ImageDownloadHandle()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            let result: Result<RetrieveImageResult, KingfisherError> = await withCheckedContinuation { continuation in
-                let task = retrieveImage(with: resource, options: options) { result in
+            let result: Result<Data?, KingfisherError> = await withCheckedContinuation { continuation in
+                download.task = retrieveImage(
+                    with: ImageResource(downloadURL: url),
+                    options: [.onlyLoadFirstFrame, .processor(DownsamplingImageProcessor(size: size))]
+                ) { result in
                     cancellation.finish()
-                    continuation.resume(returning: result)
+                    continuation.resume(returning: result.map { result in
+                        autoreleasepool { result.image.pngData() }
+                    })
                 }
-                let download = Mutex(task)
-                cancellation.install { download.withLock { $0?.cancel() } }
+                cancellation.install {
+                    Task { @MainActor in download.task?.cancel() }
+                }
             }
             try Task.checkCancellation()
             return try result.get()
@@ -211,4 +221,9 @@ extension KingfisherManager {
             cancellation.cancel()
         }
     }
+}
+
+@MainActor
+private final class ImageDownloadHandle {
+    var task: DownloadTask?
 }

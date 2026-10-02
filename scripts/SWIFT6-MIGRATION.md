@@ -33,9 +33,12 @@
 - The actual layer, queue, cell and text drawing sources compile under Swift 6 with the tvOS SDK. Their standalone rendering harness passed on the booted tvOS 27 simulator, including background snapshot rendering after model reuse, cancellation and synchronous display.
 - Stage 5 complete-check Release build passed with no diagnostics in the modified drawing/track files. The CALayer subclass itself is not declared Sendable; only the actor-bound bridge and immutable worker closure cross the legacy callback boundary.
 
+- Stage 6 chapter boundary: ViewPoint is a Sendable value; child tasks return indexed image data, and only the parent task updates its private chapter copies. The scheduling regression checks all 20 results remain in order with at most three active downloads.
+- Image metadata downloads return PNG Data, not the non-Sendable Kingfisher result. Download handles stay on MainActor; cancellation routes there through a Sendable actor-bound holder. The Release complete-check build passed with no diagnostics in the image metadata files. The extracted production bridge passes Swift 6 compilation and success/failure/cancellation checks with a deterministic downloader stub; this is not a real-network integration test. Original-resolution detail backgrounds are unchanged.
+
 ## Remaining
 
-- Image library continuation and download handle ownership; chapter models shared with task-group workers.
+- Immutable playback response models and cache snapshots; clip skip state ownership.
 - Other persisted state outside Settings (account/session and filtering/network workers).
 - Network generic results, signing/account/session state and response models.
 - Live websocket/provider and casting socket/server ownership.

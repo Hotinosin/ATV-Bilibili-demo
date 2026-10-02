@@ -53,7 +53,7 @@ class DebugPlugin: NSObject, CommonPlayerPlugin {
         return [debugAction]
     }
 
-    deinit {
+    isolated deinit {
         debugTimer?.invalidate()
     }
 
@@ -65,6 +65,7 @@ class DebugPlugin: NSObject, CommonPlayerPlugin {
     }
 
     private func startDebug() {
+        guard !debugEnable else { return }
         if debugView == nil {
             debugView = UILabel()
             debugView?.backgroundColor = UIColor.black.withAlphaComponent(0.8)
@@ -80,8 +81,11 @@ class DebugPlugin: NSObject, CommonPlayerPlugin {
         }
         debugView?.isHidden = false
         debugTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            let info = self?.fetchDebugInfo()
-            self?.debugView?.text = info
+            // Scheduled on the main run loop by this main-actor method.
+            MainActor.assumeIsolated {
+                let info = self?.fetchDebugInfo()
+                self?.debugView?.text = info
+            }
         }
     }
 

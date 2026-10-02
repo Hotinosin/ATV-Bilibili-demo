@@ -42,6 +42,9 @@
 - Stage 8 signing cache boundary: WBI key pairs and timestamps are read/written atomically through a Mutex; web IDs use synchronized storage. Both cache implementations have checked Sendable conformance. The Release complete-check build passed. Their actual source passes Swift 6 compilation and 10000 concurrent updates/clears, checking coherent snapshots. Signing callbacks and request boundaries still require migration.
 - Sponsor segment responses are checked Sendable values. The main-actor plugin records/cancels its load task on teardown, checks cancellation before installing results, isolates main-queue callbacks and replaces old boundary observers. Release complete-check build passed without sponsor request/plugin diagnostics. The actual plugin passes Swift 6 checks with deterministic player/network stubs for auto/manual skip, cancel-skip and teardown cancellation. All 12 regression scripts passed.
 
+- Stage 9 debug timer: the main-run-loop callback explicitly enters MainActor; timer teardown uses isolated deinit and repeated start is guarded. Release complete-check build passed without DebugPlugin diagnostics. A Swift 6 check executes the actual callback with a native Timer and verifies UI update, duplicate-start guard, stop and teardown.
+- Shared animation/blur functions now record MainActor ownership; UI handoff callbacks are explicitly Sendable and MainActor-bound. Release complete-check build passed without diagnostics in Utils or MainActor+Safe. Actual UI dispatch sources pass a Swift 6 runtime check for immediate main-thread execution and background/delayed handoffs.
+
 ## Remaining
 
 - Other persisted state outside Settings (account/session and filtering/network workers).

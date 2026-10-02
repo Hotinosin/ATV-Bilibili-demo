@@ -58,6 +58,8 @@
 
 - Stage 14 API boundary: async generic requests resume with serialized Data and decode on receipt, returning sending values with SendableMetatype constraints. Existing callback authentication/error handling remains unchanged. Signing uses Alamofire's checked Sendable Parameters type; dynamic-feed, season-filter, history and playback URL parameter dictionaries use the same native type without changing their contents. Release complete-check build passed with no ApiRequest diagnostics and all 18 regression scripts passed. Actual API generic methods pass Swift 6 checks for success/status/network/decode errors with deterministic transport stubs; the actual signing function compiles in Swift 6 and runs on tvOS Simulator alongside the installed-Alamofire request encoding check. No new request encoding layer was retained.
 
+- Stage 15 protobuf shared state: enum cases are immutable. The config's shared default follows the installed SwiftProtobuf generator's documented nonisolated(unsafe) rule: the singleton is never mutated, because every setter and decoder calls _uniqueStorage before writing. This is a narrowly scoped generated-code invariant, not an unchecked Sendable declaration for mutable storage. Release complete-check build and all 19 checks passed. Both actual protobuf source files compile in Swift 6; native tvOS Simulator checks verify enum cases, binary round trips and independent config copies. The checker also verifies all 23 config setters use the CoW gate. Deprecated legacy name maps still require updated generation; protobuf migration is not complete.
+
 ## Remaining
 
 - Other mutable state in filtering/network workers.

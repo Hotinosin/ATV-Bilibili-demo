@@ -594,7 +594,9 @@ extension DanmuWebPlayerConfig: SwiftProtobuf.Message, SwiftProtobuf._MessageImp
         var _aiLevelV2: Int32 = 0
         var _aiLevelV2Map: [Int32: Int32] = [:]
 
-        static let defaultInstance = _StorageClass()
+        // The default is never mutated: every setter and decoder first calls
+        // _uniqueStorage(), which copies shared storage before writing.
+        static nonisolated(unsafe) let defaultInstance = _StorageClass()
 
         private init() {}
 

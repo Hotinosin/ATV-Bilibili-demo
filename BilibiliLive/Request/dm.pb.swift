@@ -55,7 +55,7 @@ enum DmColorfulType: SwiftProtobuf.Enum {
 
     extension DmColorfulType: CaseIterable {
         // The compiler won't synthesize support with the UNRECOGNIZED case.
-        static var allCases: [DmColorfulType] = [
+        static let allCases: [DmColorfulType] = [
             .noneType,
             .vipGradualColor,
         ]

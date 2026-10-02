@@ -1,0 +1,114 @@
+import XCTest
+
+final class Acceptance: XCTestCase {
+    @MainActor
+    func testPlaybackNavigation() {
+        let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
+        app.launch()
+        XCTAssertTrue(app.buttons["网页端推荐"].waitForExistence(timeout: 20))
+        XCUIRemote.shared.press(.down)
+        XCUIRemote.shared.press(.select)
+        let play = app.staticTexts.matching(NSPredicate(format: "label == '播放' OR label == '继续播放'")).firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 20))
+        print("DETAIL\n\(app.debugDescription)")
+        XCUIRemote.shared.press(.select)
+        sleep(8)
+        XCTAssertEqual(app.state, .runningForeground)
+        XCUIRemote.shared.press(.down)
+        print("PLAYBACK\n\(app.debugDescription)")
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        XCUIRemote.shared.press(.menu)
+        XCUIRemote.shared.press(.menu)
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    @MainActor
+    private func focus(_ target: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<60 {
+            if target.hasFocus { return }
+            let current = app.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == true")).firstMatch
+            guard current.exists else { XCTFail("No focused element"); return }
+            let dy = target.frame.midY - current.frame.midY
+            let dx = target.frame.midX - current.frame.midX
+            if abs(dy) > 25 {
+                XCUIRemote.shared.press(dy > 0 ? .down : .up)
+            } else {
+                XCUIRemote.shared.press(dx > 0 ? .right : .left)
+            }
+        }
+        XCTFail("Remote focus did not reach \(target.label)")
+    }
+
+    @MainActor
+    func testCinemaFilterFocusAndScrolling() {
+        let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
+        app.launch()
+        XCTAssertTrue(app.buttons["网页端推荐"].waitForExistence(timeout: 20))
+        XCUIRemote.shared.press(.left)
+        let cinema = app.cells.containing(.staticText, identifier: "影视").firstMatch
+        XCTAssertTrue(cinema.waitForExistence(timeout: 5))
+        focus(cinema, in: app)
+        XCUIRemote.shared.press(.select)
+        let subscribed = app.buttons["已订阅"]
+        XCTAssertTrue(subscribed.waitForExistence(timeout: 10))
+        let focusExpectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasFocus == true"), object: subscribed)
+        XCTAssertEqual(XCTWaiter.wait(for: [focusExpectation], timeout: 5), .completed)
+        XCUIRemote.shared.press(.right)
+        XCUIRemote.shared.press(.select)
+        let score = app.buttons["最高评分"]
+        XCTAssertTrue(score.waitForExistence(timeout: 20))
+        XCTAssertFalse(app.buttons["播放数量"].isSelected)
+        XCTAssertFalse(score.isSelected)
+        focus(score, in: app)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(score.isSelected)
+        let horror = app.buttons["恐怖"]
+        XCTAssertTrue(horror.exists)
+        focus(horror, in: app)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(horror.isSelected)
+        XCTAssertTrue(score.isSelected)
+        focus(app.buttons["全部重置"], in: app)
+        XCUIRemote.shared.press(.select)
+        XCTAssertFalse(score.isSelected)
+        XCTAssertFalse(horror.isSelected)
+        for _ in 0..<10 { XCUIRemote.shared.press(.down) }
+        XCTAssertFalse(score.isHittable)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
+    @MainActor
+    func testLaunchAndSettingsNavigation() {
+        let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
+        app.launch()
+        XCTAssertTrue(app.buttons["网页端推荐"].waitForExistence(timeout: 20))
+        XCUIRemote.shared.press(.left)
+        let settings = app.cells.containing(.staticText, identifier: "设置").firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        focus(settings, in: app)
+        XCUIRemote.shared.press(.select)
+        print(app.debugDescription)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        let firstSwitch = app.switches["启用投屏"]
+        XCTAssertTrue(firstSwitch.waitForExistence(timeout: 10))
+        let focused = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasFocus == true"), object: firstSwitch)
+        XCTAssertEqual(XCTWaiter.wait(for: [focused], timeout: 5), .completed)
+        let heading = app.staticTexts.matching(identifier: "设置").allElementsBoundByIndex.first { $0.frame.midX > 500 }!
+        XCTAssertLessThanOrEqual(heading.frame.maxY, 94)
+        let headingFrame = heading.frame
+        let icon = app.images.allElementsBoundByIndex.first { $0.frame.width == 560 }!
+        XCTAssertEqual(icon.frame.midX, 480, accuracy: 1)
+        XCTAssertEqual(icon.frame.midY, 540, accuracy: 1)
+        for _ in 0..<15 { XCUIRemote.shared.press(.down) }
+        XCTAssertFalse(firstSwitch.exists)
+        XCTAssertEqual(heading.frame, headingFrame)
+        XCTAssertGreaterThanOrEqual(app.scrollViews.firstMatch.frame.minY, heading.frame.maxY + 24)
+        XCTAssertTrue(app.staticTexts["设置"].firstMatch.exists)
+    }
+}

@@ -6,14 +6,13 @@
 //
 
 import UIKit
+import SwiftUI
 
 let bigItmeCount = 3
 let largeItmeCount = 4
 let normalItmeCount = 5
 
-class SettingsViewController: UIViewController, UICollectionViewDelegate {
-    private let settingsViewport = UIView()
-    private let fadeMask = CAGradientLayer()
+class SettingsViewController: UIViewController {
 
     final class SectionModel: Hashable, Sendable {
         let title: String
@@ -41,8 +40,6 @@ class SettingsViewController: UIViewController, UICollectionViewDelegate {
         var isToggle = false
         let action: ((@escaping () -> Void) -> Void)?
 
-        var updateAction: (() -> Void)?
-
         nonisolated func hash(into hasher: inout Hasher) {
             hasher.combine(title)
         }
@@ -58,106 +55,18 @@ class SettingsViewController: UIViewController, UICollectionViewDelegate {
         }
     }
 
-    let collectionView: UICollectionView = {
-        let layout = UICollectionViewCompositionalLayout { _, _ -> NSCollectionLayoutSection? in
-            let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(80))
-            let item = NSCollectionLayoutItem(layoutSize: itemSize)
-
-            let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(80))
-            let group = NSCollectionLayoutGroup.vertical(layoutSize: groupSize, subitems: [item])
-
-            let section = NSCollectionLayoutSection(group: group)
-            let headerSize = NSCollectionLayoutSize(
-                widthDimension: .fractionalWidth(1),
-                heightDimension: .estimated(44)
-            )
-
-            let header = NSCollectionLayoutBoundarySupplementaryItem(
-                layoutSize: headerSize,
-                elementKind: "header",
-                alignment: .top
-            )
-            header.pinToVisibleBounds = false
-            section.boundarySupplementaryItems = [header]
-            section.interGroupSpacing = 16
-            section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 24)
-            return section
-        }
-        return UICollectionView(frame: .zero, collectionViewLayout: layout)
-    }()
-
-    var dataSource: UICollectionViewDiffableDataSource<SectionModel, CellModel>!
+    private var sections: [SectionModel] = []
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        let appIcon = UIImageView(image: UIImage(named: "App Icon"))
-        appIcon.contentMode = .scaleAspectFit
-        appIcon.layer.cornerRadius = 48
-        appIcon.layer.cornerCurve = .continuous
-        appIcon.clipsToBounds = true
-        view.addSubview(appIcon)
-        appIcon.snp.makeConstraints { make in
-            make.centerX.equalToSuperview().multipliedBy(0.5)
-            make.centerY.equalToSuperview()
-            make.width.equalTo(560)
-            make.height.equalTo(336)
-        }
-
-        let heading = UILabel()
-        heading.text = "设置"
-        heading.font = .systemFont(ofSize: 24, weight: .bold)
-        heading.textColor = .secondaryLabel
-        view.addSubview(heading)
-        heading.snp.makeConstraints { make in
-            make.top.equalToSuperview().offset(30)
-            make.centerX.equalToSuperview()
-            make.height.equalTo(64)
-        }
-
-        view.addSubview(settingsViewport)
-        settingsViewport.addSubview(collectionView)
-        fadeMask.colors = [UIColor.clear.cgColor, UIColor.white.cgColor,
-                           UIColor.white.cgColor, UIColor.clear.cgColor]
-        fadeMask.locations = [0, 0.1, 0.9, 1]
-        settingsViewport.layer.mask = fadeMask
-        settingsViewport.snp.makeConstraints { make in
-            make.top.equalTo(heading.snp.bottom).offset(24)
-            make.leading.equalTo(view.snp.centerX).offset(20)
-            make.trailing.equalToSuperview().inset(70)
-            make.bottom.equalToSuperview()
-        }
-        collectionView.remembersLastFocusedIndexPath = false
-        collectionView.clipsToBounds = true
-        collectionView.snp.makeConstraints { make in
-            make.edges.equalToSuperview()
-        }
-
-        collectionView.delegate = self
-        collectionView.register(SettingsSwitchCell.self, forCellWithReuseIdentifier: String(describing: SettingsSwitchCell.self))
-        collectionView.register(SettingsHeaderView.self, forSupplementaryViewOfKind: "header", withReuseIdentifier: "HeaderView")
-
-        configureDataSource()
         setupData()
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        fadeMask.frame = settingsViewport.bounds
-    }
-
-    private func configureDataSource() {
-        dataSource = UICollectionViewDiffableDataSource<SectionModel, CellModel>(collectionView: collectionView) { collectionView, indexPath, cellModel -> UICollectionViewCell? in
-            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: String(describing: SettingsSwitchCell.self), for: indexPath) as! SettingsSwitchCell
-            cell.set(with: cellModel)
-            return cell
-        }
-        dataSource.supplementaryViewProvider = { [weak self] collectionView, kind, indexPath in
-            let header = collectionView.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: "HeaderView", for: indexPath) as! SettingsHeaderView
-            let title = self?.dataSource.snapshot().sectionIdentifiers[indexPath.section].title ?? UUID().uuidString
-
-            header.label.text = title
-            return header
-        }
+        let host = UIHostingController(rootView: SettingsScreen(sections: sections))
+        host.safeAreaRegions = []
+        addChild(host)
+        view.addSubview(host.view)
+        host.view.backgroundColor = .clear
+        host.view.snp.makeConstraints { $0.edges.equalToSuperview() }
+        host.didMove(toParent: self)
     }
 
     private func setupData() {
@@ -359,157 +268,127 @@ extension SettingsViewController {
 
 extension SettingsViewController {
     private func createSnapshot(@ArrayBuilder<SectionModel> builder: () -> [SectionModel]) {
-        var snapshot = NSDiffableDataSourceSnapshot<SectionModel, CellModel>()
-        for section in builder() {
-            snapshot.appendSections([section])
-            snapshot.appendItems(section.items, toSection: section)
-        }
-        dataSource.apply(snapshot, animatingDifferences: false)
+        sections = builder()
     }
+}
 
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        let cellModel = dataSource.itemIdentifier(for: indexPath)!
-        cellModel.action?() { [weak cellModel] in
-            cellModel?.updateAction?()
+private struct SettingsScreen: View {
+    let sections: [SettingsViewController.SectionModel]
+
+    var body: some View {
+        GeometryReader { geometry in
+            VStack(spacing: 24) {
+                Text("设置")
+                    .font(.system(size: 24, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(height: 64)
+                HStack(spacing: 20) {
+                    Image("App Icon")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: min(560, geometry.size.width * 0.4), height: 336)
+                        .clipShape(RoundedRectangle(cornerRadius: 48))
+                        .frame(width: geometry.size.width * 0.5, height: geometry.size.height - 118)
+                        .offset(y: -(30 + 64 + 24) / 2)
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 16) {
+                            ForEach(sections, id: \.title) { section in
+                                Text(section.title)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 20)
+                                    .padding(.vertical, 20)
+                                ForEach(section.items, id: \.title) { item in
+                                    SettingsRow(model: item)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 24)
+                    }
+                    .clipped()
+                }
+                .padding(.trailing, 70)
+            }
+            .padding(.top, 30)
         }
     }
 }
 
-class SettingsSwitchCell: BLMotionCollectionViewCell {
-    private let titleLabel = UILabel()
-    private let descLabel = UILabel()
-    private let chevron = UIImageView(image: UIImage(systemName: "chevron.right"))
-    private let switchTrack = UIView()
-    private let switchThumb = UIView()
+private struct SettingsRow: View {
+    let model: SettingsViewController.CellModel
+    @State private var revision = 0
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        setupView()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func set(with model: SettingsViewController.CellModel) {
-        titleLabel.text = model.title
-        descLabel.text = model.desp()
-        descLabel.isHidden = model.isToggle
-        chevron.isHidden = model.isToggle
-        switchTrack.isHidden = !model.isToggle
-        if model.isToggle {
-            updateSwitch(isOn: model.desp() == "开")
-        } else {
-            accessibilityValue = model.desp()
-        }
-        model.updateAction = { [weak self] in
-            self?.descLabel.text = model.desp()
+    var body: some View {
+        let _ = revision
+        Group {
             if model.isToggle {
-                self?.updateSwitch(isOn: model.desp() == "开")
+                Toggle(model.title, isOn: Binding(
+                    get: { model.desp() == "开" },
+                    set: { value in
+                        guard value != (model.desp() == "开") else { return }
+                        activate()
+                    }
+                ))
+                .toggleStyle(SettingsCapsuleToggleStyle())
             } else {
-                self?.accessibilityValue = model.desp()
+                Button(action: activate) {
+                    HStack {
+                        Text(model.title)
+                        Spacer(minLength: 10)
+                        Text(model.desp())
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(SettingsRowButtonStyle())
             }
         }
+        .font(.subheadline)
     }
 
-    private func updateSwitch(isOn: Bool) {
-        switchTrack.backgroundColor = isOn ? .systemGreen : UIColor.white.withAlphaComponent(0.25)
-        switchThumb.snp.remakeConstraints { make in
-            make.centerY.equalToSuperview()
-            make.size.equalTo(30)
-            if isOn {
-                make.trailing.equalToSuperview().inset(5)
-            } else {
-                make.leading.equalToSuperview().offset(5)
-            }
-        }
-        accessibilityValue = isOn ? "开" : "关"
-    }
-
-    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
-        super.didUpdateFocus(in: context, with: coordinator)
-        updateColor()
-    }
-
-    func setupView() {
-        contentView.addSubview(titleLabel)
-        contentView.addSubview(descLabel)
-        contentView.addSubview(chevron)
-        contentView.addSubview(switchTrack)
-        switchTrack.addSubview(switchThumb)
-        titleLabel.font = .preferredFont(forTextStyle: .subheadline)
-        scaleFactor = 1.02
-        contentView.layer.cornerRadius = 40
-        contentView.layer.cornerCurve = .continuous
-        contentView.clipsToBounds = true
-
-        titleLabel.snp.makeConstraints { make in
-            make.leading.equalToSuperview().offset(20)
-            make.centerY.equalToSuperview()
-            make.trailing.lessThanOrEqualTo(descLabel.snp.leading).offset(-10)
-            make.trailing.lessThanOrEqualTo(switchTrack.snp.leading).offset(-10)
-        }
-
-        descLabel.snp.makeConstraints { make in
-            make.trailing.equalTo(chevron.snp.leading).offset(-12)
-            make.centerY.equalToSuperview()
-        }
-
-        chevron.contentMode = .scaleAspectFit
-        chevron.snp.makeConstraints { make in
-            make.trailing.equalToSuperview().inset(20)
-            make.centerY.equalToSuperview()
-            make.width.equalTo(18)
-            make.height.equalTo(28)
-        }
-
-        descLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        switchTrack.layer.cornerRadius = 20
-        switchThumb.layer.cornerRadius = 15
-        switchThumb.backgroundColor = .white
-        switchTrack.snp.makeConstraints { make in
-            make.trailing.equalToSuperview().inset(20)
-            make.centerY.equalToSuperview()
-            make.width.equalTo(76)
-            make.height.equalTo(40)
-        }
-
-        updateColor()
-    }
-
-    func updateColor() {
-        let isDark = traitCollection.userInterfaceStyle == .dark
-        contentView.backgroundColor = isFocused ? .white : (isDark ? UIColor.white.withAlphaComponent(0.16) : UIColor.black.withAlphaComponent(0.08))
-        titleLabel.textColor = isFocused ? .black : (isDark ? .white : .black)
-        descLabel.textColor = isFocused ? .darkGray : .secondaryLabel
-        chevron.tintColor = isFocused ? .darkGray : .secondaryLabel
+    private func activate() {
+        model.action? { revision &+= 1 }
     }
 }
 
-class SettingsHeaderView: UICollectionReusableView {
-    let label = UILabel()
+private struct SettingsRowButtonStyle: ButtonStyle {
+    @Environment(\.isFocused) private var focused
+    @Environment(\.colorScheme) private var colorScheme
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        setup()
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 20)
+            .frame(maxWidth: .infinity)
+            .frame(height: 80)
+            .background(focused ? Color.white : (colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.08)), in: Capsule())
+            .foregroundStyle(focused ? Color.black : Color.primary)
+            .environment(\.colorScheme, focused ? .light : colorScheme)
+            .scaleEffect(focused ? 1.02 : 1)
+            .animation(.easeOut(duration: 0.18), value: focused)
     }
+}
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func setup() {
-        addSubview(label)
-        label.font = .preferredFont(forTextStyle: .footnote)
-        label.textColor = UIColor.secondaryLabel
-        label.snp.makeConstraints { make in
-            make.leading.equalToSuperview().offset(20)
-            make.top.equalToSuperview().offset(20)
-            make.bottom.equalToSuperview().offset(-20)
+// Native tvOS switch styling uses whole-row state text, so only the visual
+// presentation is customized; Toggle retains its binding/accessibility role.
+private struct SettingsCapsuleToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            HStack {
+                configuration.label
+                Spacer(minLength: 10)
+                Capsule()
+                    .fill(configuration.isOn ? Color.green : Color.gray.opacity(0.6))
+                    .frame(width: 76, height: 40)
+                    .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                        Circle().fill(.white).frame(width: 30, height: 30).padding(.horizontal, 5)
+                    }
+            }
         }
+        .buttonStyle(SettingsRowButtonStyle())
+        .accessibilityValue(configuration.isOn ? "开" : "关")
     }
 }
 

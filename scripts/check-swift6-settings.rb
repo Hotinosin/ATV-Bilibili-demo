@@ -11,7 +11,7 @@ wrappers = wrappers.gsub('UserDefaults.standard', 'UserDefaults(suiteName: testS
 speed = File.read("#{root}/BilibiliLive/Component/Player/Plugins/SpeedChangerPlugin.swift")
 speed = speed[speed.index('struct PlaySpeed:')..]
 view = File.read("#{root}/BilibiliLive/Module/Personal/SettingsViewController.swift")
-models = view[/    final class SectionModel:.*?(?=    let collectionView:)/m]
+models = view[/    final class SectionModel:.*?(?=    private var sections:)/m]
 abort 'FAIL: settings snapshot models missing' unless models
 builder = File.read("#{root}/BilibiliLive/Vendor/ArrayBuilder.swift")
 abort 'FAIL: shared settings must not use unsafe isolation exemptions' if settings.match?(/unchecked|nonisolated\(unsafe\)/)

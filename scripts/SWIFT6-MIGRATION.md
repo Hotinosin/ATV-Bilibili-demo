@@ -18,6 +18,14 @@
 
 ### SwiftUI implementation inventory
 
+Settings implementation batch: SettingsScreen/SettingsRow now host the complete two-column interface through the existing UIKit navigation shell. tvOS 18's native SwitchToggleStyle replaces the hand-drawn switch (the app deployment target is 18.6). Existing sections, setting keys and action sheets/text entry remain shared; fixed 64pt heading, separate clipped scroll area, 80pt rows, 16pt spacing and 1.02 focus scale are preserved. Obsolete collection view, custom switch cell and header rendering were deleted. `/tmp/atv-swiftui-settings-build.log` records Debug BUILD SUCCEEDED; settings persistence checks and `check-swiftui-settings.rb --simulator` pass. The latter verifies actual native hosting/layout and model actions, not full remote navigation. Final light-mode/value-font follow-up and visual/focus acceptance are pending; this page batch is not committed yet.
+
+Native UI follow-up supersedes the SwitchToggleStyle presentation claim above: actual tvOS rendering uses whole-row open/closed state text, not the requested right-hand thumb capsule. Settings now retains Toggle semantics/binding but provides only its capsule presentation through a ToggleStyle. A ButtonStyle reads the real native focus environment instead of relying on wrapper focus state. Explicit hosting safeAreaRegions = [] prevents duplicated tvOS safe margins where UIKit already controls positioning. Actual XCTest remote navigation reached Settings and exposed these issues; the first test's initial query incorrectly expected a StaticText instead of a segmented-control Button. The corrected title/scroll-boundary test is running; do not claim it passed yet.
+
+Settings native acceptance passed in `/tmp/atv-native-ui-settings-final.log` (TEST SUCCEEDED): selecting Settings transfers focus to its first Switch, fifteen remote Down presses scroll/remove the first lazy row while the heading stays fixed, and the scroll viewport remains below it. `/tmp/atv-swiftui-settings-final.png` visually confirms the thumb capsule, white focused row/black text and fixed title. `scripts/NativeUI` and `scripts/run-native-ui.rb` now preserve this native XCTest harness, using the installed authenticated simulator app without login/logout or changing preferences. Restoring the exact pre-migration icon center and right-column leading coordinate is included in the next UI acceptance batch. SwiftUI Simulator Release and Apple TV Release builds passed (`/tmp/atv-swiftui-release-build.log`, `/tmp/atv-swiftui-device-build.log`); no application-source warnings. Selection/comment full UI acceptance remains pending.
+
+SwiftUI selection/comment implementation batch: cinema filter rows and both detail/playback season rows now share HorizontalChoiceRow with stable host instances and observed selection. Existing cumulative API filters, nil initial sort and passed latest-first season order remain unchanged. Player comments use a SwiftUI lazy list and reuse CompactReplyCell via UIViewRepresentable for rich text, emoji, glass and Kingfisher images; focus-only updates do not reconfigure content. Native selection/layout checks and the 100-focus-update render reuse check pass. `/tmp/atv-swiftui-focus-build.log` records Debug BUILD SUCCEEDED; all regression scripts pass in `/tmp/atv-swiftui-regression.log`. Final full-screen playback/focus acceptance, Release builds and page milestone commits remain pending. AVKit's metadata-driven native description panel remains native rather than duplicated in SwiftUI.
+
 - Settings: migrate the complete two-column screen through UIHostingController, reuse existing setting keys, section/item definitions and action handling. Native SwiftUI buttons/toggles own focus and accessibility; preserve the separate fixed heading and clipped scroll viewport. No new persistence layer.
 - Cinema filters: migrate the horizontal filter rows, keeping existing API-derived options, cumulative filtering, unselected initial featured ordering, reset action and scrolling supplementary-header ownership. The reusable UIKit grid remains the parent.
 - Seasons: share one SwiftUI horizontal selection row across detail and playback info screens. Preserve latest-first sorting, selected season and episode loading; retain AVKit controllers.
@@ -151,11 +159,10 @@ Protobuf name maps: all 14 legacy dictionary initializers in dm.pb.swift/dmView.
 
 ## Remaining
 
-- Other mutable state in filtering/network workers.
-- Protobuf models and remaining network response boundaries.
-- Live websocket/provider and casting socket/server ownership.
-- Feed diffable identifiers, headers and UI callback annotations.
-- Remaining danmaku model/provider ownership, timers and mask workers.
-- Switch app configurations to Swift 6 after diagnostic cleanup; run all verification gates above.
+- Swift 6 source migration and configuration switch are committed; remaining work is runtime acceptance, not the old compiler-error backlog.
+- Settings and cinema native remote tests passed in `/tmp/atv-native-ui-hierarchy.log`. Settings icon is centered at (480, 540), fixed heading/scroll boundary and first-switch focus pass. Cinema nil initial sort, cumulative selection/reset and scrolling pass.
+- Cinema acceptance caught an actual hosting hierarchy crash: the supplementary view belongs to collectionVC, so its hosting controller must also be a child of collectionVC. Fixed and rerun successfully; source regression guard retained.
+- Playback acceptance caught a Swift 6 background artwork callback inheriting MainActor. Artwork construction now has an explicit nonisolated boundary; native background callback check passes. Full playback rerun is underway.
+- Detail/player season navigation, player comments and long-duration playback memory/CPU still need end-to-end acceptance. Casting with an actual sender/device is not covered by standalone transport checks.
 
 Strict-concurrency diagnostics are compile-time evidence, not proof of a measured performance gain or a resolved playback memory leak.

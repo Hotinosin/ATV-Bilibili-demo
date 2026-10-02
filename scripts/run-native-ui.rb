@@ -1,0 +1,19 @@
+require 'json'
+require 'open3'
+
+app = ARGV[0] or abort 'Usage: ruby scripts/run-native-ui.rb /path/to/BilibiliLive.app [simulator-uuid]'
+abort 'FAIL: application bundle missing' unless File.directory?(app)
+device = ARGV[1]
+unless device
+  output, status = Open3.capture2e('xcrun', 'simctl', 'list', 'devices', 'booted', '--json')
+  abort output unless status.success?
+  devices = JSON.parse(output).fetch('devices').values.flatten.select { |item| item['state'] == 'Booted' }
+  abort 'FAIL: boot exactly one tvOS simulator or pass its UUID' unless devices.length == 1
+  device = devices.first.fetch('udid')
+end
+abort 'FAIL: simulator install' unless system('xcrun', 'simctl', 'install', device, File.expand_path(app))
+project = File.expand_path('NativeUI/Acceptance.xcodeproj', __dir__)
+abort 'FAIL: native UI acceptance' unless system('xcodebuild', '-project', project, '-scheme', 'Acceptance',
+  '-destination', "platform=tvOS Simulator,id=#{device}", '-derivedDataPath', '/tmp/atv-native-ui-build',
+  '-parallel-testing-enabled', 'NO', '-collect-test-diagnostics', 'never',
+  'CODE_SIGNING_ALLOWED=NO', 'ALWAYS_SEARCH_USER_PATHS=NO', 'test')

@@ -4,14 +4,24 @@ root = File.expand_path('..', __dir__)
 source = File.read("#{root}/BilibiliLive/Component/Feed/FeedCollectionViewController.swift")
 storage = source[/    private var _displayData = \[AnyDispplayData\]\(\) \{.*?\n    }/m]
 append = source[/    func appendData\(displayData:.*?\n    }/m]
-wrapper = source[/struct AnyDispplayData: Hashable \{.*?\n}/m]
+wrapper = source[/struct AnyDispplayData: Hashable, Sendable \{.*?\n}/m]
+display_protocol = source[/protocol DisplayData:.*?\n}/m]
+display_defaults = source[/extension DisplayData \{.*?\n}/m]
 abort 'FAIL: feed implementation not found' unless storage && append && wrapper
 
 swift = <<~SWIFT
   import AppKit
   import Foundation
-  protocol DisplayData: Hashable { var id: Int { get } }
-  struct Item: DisplayData { let id: Int }
+  protocol AvatarProviding { var avatar: URL? { get } }
+  struct DisplayOverlay { }
+  #{display_protocol}
+  #{display_defaults}
+  struct Item: DisplayData {
+      let id: Int
+      var title: String { String(id) }
+      var ownerName: String { "owner" }
+      var pic: URL? { nil }
+  }
   #{wrapper}
   enum Section { case main, oldRecommendations }
   final class DataSource {
@@ -60,7 +70,7 @@ swift = <<~SWIFT
   refresh.dataSource.applications = 0
   refresh.appendData(displayData: (0..<20).map { Item(id: $0) }, replacing: true)
   precondition(refresh.dataSource.applications == 1 && !refresh.finished)
-  precondition(refresh.dataSource.latest.itemIdentifiers.map { $0.data.id } == Array(0..<20))
+  precondition(refresh.dataSource.latest.itemIdentifiers.map { ($0.data as? Item)?.id } == Array(0..<20))
   refresh.dataSource.applications = 0
   refresh.appendData(displayData: [], replacing: true)
   precondition(refresh.dataSource.applications == 1 && refresh.finished)
@@ -74,6 +84,6 @@ swift = <<~SWIFT
   precondition(requests == 1 && small.isLoading)
   print("PASS: duplicate/empty pages skip snapshots; pagination and old recommendations remain correct")
 SWIFT
-output, status = Open3.capture2e('swift', '-module-cache-path', '/tmp/atv-performance-check-cache', '-', stdin_data: swift)
+output, status = Open3.capture2e('swift', '-swift-version', '6', '-module-cache-path', '/tmp/atv-performance-check-cache', '-', stdin_data: swift)
 puts output
 abort 'FAIL: feed snapshot regression' unless status.success?

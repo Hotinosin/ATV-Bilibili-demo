@@ -14,7 +14,7 @@ import UIKit
 let EVENT_COLLECTION_TO_TOP = NSNotification.Name("EVENT_COLLECTION_TO_TOP")
 let EVENT_COLLECTION_TO_SHOW_MENU = NSNotification.Name("EVENT_COLLECTION_TO_SHOW_MENU")
 
-protocol DisplayData: Hashable, AvatarProviding {
+protocol DisplayData: Hashable, AvatarProviding, Sendable {
     var title: String { get }
     var ownerName: String { get }
     var pic: URL? { get }
@@ -75,7 +75,7 @@ struct FeedHeaderConfig {
     }
 }
 
-struct AnyDispplayData: Hashable {
+struct AnyDispplayData: Hashable, Sendable {
     let data: any DisplayData
 
     static func == (lhs: AnyDispplayData, rhs: AnyDispplayData) -> Bool {

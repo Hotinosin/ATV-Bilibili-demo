@@ -60,6 +60,8 @@
 
 - Stage 15 protobuf shared state: enum cases are immutable. The config's shared default follows the installed SwiftProtobuf generator's documented nonisolated(unsafe) rule: the singleton is never mutated, because every setter and decoder calls _uniqueStorage before writing. This is a narrowly scoped generated-code invariant, not an unchecked Sendable declaration for mutable storage. Release complete-check build and all 19 checks passed. Both actual protobuf source files compile in Swift 6; native tvOS Simulator checks verify enum cases, binary round trips and independent config copies. The checker also verifies all 23 config setters use the CoW gate. Deprecated legacy name maps still require updated generation; protobuf migration is not complete.
 
+- Stage 16 feed/UI boundaries: DisplayData requires checked Sendable, so AnyDispplayData can conform without an unchecked wrapper. Existing internal value models satisfy the constraint; no stored UI reference was hidden by an exemption. The extracted production protocol/defaults, wrapper, append and snapshot logic compile/run in Swift 6 with synthetic display items, preserving duplicate/empty page behavior, refresh, pagination and old-recommendation sections. BLTabBarContentVCProtocol explicitly belongs to MainActor; the menu notification's guaranteed main-queue callback enters that actor. Release complete-check build passed with related diagnostics absent, and all 19 checks passed. Remaining UI registrations and provider/socket boundaries still need work.
+
 ## Remaining
 
 - Other mutable state in filtering/network workers.

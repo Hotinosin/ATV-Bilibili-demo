@@ -140,7 +140,7 @@ class MenusViewController: UIViewController, BLTabBarContentVCProtocol {
 
         NotificationCenter.default.removeObserver(self)
         NotificationCenter.default.addObserver(forName: EVENT_COLLECTION_TO_SHOW_MENU, object: nil, queue: .main) { [weak self] _ in
-            self?.showMenus()
+            MainActor.assumeIsolated { self?.showMenus() }
         }
 
         menuRecognizer = UITapGestureRecognizer(target: self, action: #selector(handleMenuPress))

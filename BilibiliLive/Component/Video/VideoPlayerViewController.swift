@@ -10,7 +10,7 @@ import Combine
 import Kingfisher
 import UIKit
 
-struct PlayInfo: Hashable {
+struct PlayInfo: Hashable, Sendable {
     var aid: Int
     var cid: Int? = 0
     var epid: Int? = 0 // 港澳台解锁需要

@@ -899,8 +899,8 @@ class FavListData: Codable, Hashable {
     }
 }
 
-struct VideoDetail: Codable, Hashable {
-    struct Info: Codable, Hashable {
+struct VideoDetail: Codable, Hashable, Sendable {
+    struct Info: Codable, Hashable, Sendable {
         let aid: Int
         let cid: Int
         let title: String
@@ -917,7 +917,7 @@ struct VideoDetail: Codable, Hashable {
         let redirect_url: URL?
         let stat: Stat
         var ctime: Int?
-        struct Stat: Codable, Hashable {
+        struct Stat: Codable, Hashable, Sendable {
             let favorite: Int
             let coin: Int
             let like: Int
@@ -926,7 +926,7 @@ struct VideoDetail: Codable, Hashable {
             let view: Int
         }
 
-        struct UgcSeason: Codable, Hashable {
+        struct UgcSeason: Codable, Hashable, Sendable {
             let id: Int
             let title: String
             let cover: URL
@@ -935,14 +935,14 @@ struct VideoDetail: Codable, Hashable {
             let attribute: Int
             let sections: [UgcSeasonDetail]
 
-            struct UgcSeasonDetail: Codable, Hashable {
+            struct UgcSeasonDetail: Codable, Hashable, Sendable {
                 let season_id: Int
                 let id: Int
                 let title: String
                 let episodes: [UgcVideoInfo]
             }
 
-            struct UgcVideoInfo: Codable, Hashable, DisplayData {
+            struct UgcVideoInfo: Codable, Hashable, DisplayData, Sendable {
                 var ownerName: String { "" }
                 var pic: URL? { arc.pic }
                 let id: Int
@@ -951,7 +951,7 @@ struct VideoDetail: Codable, Hashable {
                 let arc: Arc
                 let title: String
 
-                struct Arc: Codable, Hashable {
+                struct Arc: Codable, Hashable, Sendable {
                     let pic: URL
                     let ctime: Int
                 }
@@ -966,7 +966,7 @@ struct VideoDetail: Codable, Hashable {
         }
     }
 
-    struct Owner: Hashable, Codable {
+    struct Owner: Hashable, Codable, Sendable {
         let following: Bool
         let follower: Int?
     }
@@ -1011,11 +1011,11 @@ extension VideoDetail.Info: DisplayData, PlayableData {
     }
 }
 
-struct SubtitleResp: Codable {
+struct SubtitleResp: Codable, Sendable {
     let subtitles: [SubtitleData]
 }
 
-struct SubtitleData: Codable, Hashable {
+struct SubtitleData: Codable, Hashable, Sendable {
     let lan_doc: String
     let subtitle_url: String?
     let lan: String
@@ -1211,13 +1211,13 @@ struct UserEpisodeInfo: Codable, Hashable {
     let user_community: UserCommunity
 }
 
-struct VideoOwner: Codable, Hashable {
+struct VideoOwner: Codable, Hashable, Sendable {
     let mid: Int
     let name: String
     var face: String?
 }
 
-struct VideoPage: Codable, Hashable {
+struct VideoPage: Codable, Hashable, Sendable {
     let cid: Int
     let page: Int
     let epid: Int?
@@ -1243,7 +1243,7 @@ struct UpSpaceReq: Codable, Hashable {
     }
 }
 
-struct PlayerInfo: Codable {
+struct PlayerInfo: Codable, Sendable {
     let last_play_time: Int
     let subtitle: SubtitleResp?
     let view_points: [ViewPoint]?
@@ -1268,13 +1268,13 @@ struct PlayerInfo: Codable {
         }
     }
 
-    struct MaskInfo: Codable {
+    struct MaskInfo: Codable, Sendable {
         let mask_url: URL?
         let fps: Int
     }
 }
 
-struct VideoPlayURLInfo: Codable {
+struct VideoPlayURLInfo: Codable, Sendable {
     let quality: Int
     let format: String
     let timelength: Int
@@ -1286,7 +1286,7 @@ struct VideoPlayURLInfo: Codable {
     let dash: DashInfo
     let clip_info_list: [ClipInfo]?
 
-    class ClipInfo: Codable {
+    struct ClipInfo: Codable, Sendable {
         let start: CGFloat
         let end: CGFloat
         let clipType: String?
@@ -1294,8 +1294,6 @@ struct VideoPlayURLInfo: Codable {
         var a11Tag: String {
             "\(start)\(end)"
         }
-
-        var skipped: Bool? = false
 
         var customText: String {
             if clipType == "CLIP_TYPE_OP" {
@@ -1315,7 +1313,7 @@ struct VideoPlayURLInfo: Codable {
         }
     }
 
-    struct SupportFormate: Codable {
+    struct SupportFormate: Codable, Sendable {
         let quality: Int
         let format: String
         let new_description: String
@@ -1323,14 +1321,14 @@ struct VideoPlayURLInfo: Codable {
         let codecs: [String]?
     }
 
-    struct DashInfo: Codable {
+    struct DashInfo: Codable, Sendable {
         let duration: Int
         let minBufferTime: CGFloat
         let video: [DashMediaInfo]
         let audio: [DashMediaInfo]?
         let dolby: DolbyInfo?
         let flac: FlacInfo?
-        struct DashMediaInfo: Codable, Hashable {
+        struct DashMediaInfo: Codable, Hashable, Sendable {
             let id: Int
             let base_url: String
             let backup_url: [String]?
@@ -1346,24 +1344,24 @@ struct VideoPlayURLInfo: Codable {
             let codecid: Int?
         }
 
-        struct DashSegmentBase: Codable, Hashable {
+        struct DashSegmentBase: Codable, Hashable, Sendable {
             let initialization: String
             let index_range: String
         }
 
-        struct DolbyInfo: Codable {
+        struct DolbyInfo: Codable, Sendable {
             let type: Int
             let audio: [DashMediaInfo]?
         }
 
-        struct FlacInfo: Codable {
+        struct FlacInfo: Codable, Sendable {
             let display: Bool
             let audio: DashMediaInfo?
         }
     }
 }
 
-struct SubtitleContent: Codable, Hashable {
+struct SubtitleContent: Codable, Hashable, Sendable {
     let from: CGFloat
     let to: CGFloat
     let location: Int

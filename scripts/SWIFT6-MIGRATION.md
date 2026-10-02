@@ -36,9 +36,11 @@
 - Stage 6 chapter boundary: ViewPoint is a Sendable value; child tasks return indexed image data, and only the parent task updates its private chapter copies. The scheduling regression checks all 20 results remain in order with at most three active downloads.
 - Image metadata downloads return PNG Data, not the non-Sendable Kingfisher result. Download handles stay on MainActor; cancellation routes there through a Sendable actor-bound holder. The Release complete-check build passed with no diagnostics in the image metadata files. The extracted production bridge passes Swift 6 compilation and success/failure/cancellation checks with a deterministic downloader stub; this is not a real-network integration test. Original-resolution detail backgrounds are unchanged.
 
+- Stage 7 clip ownership: ClipInfo is an immutable Sendable value. Skip history belongs to each main-actor player plugin, not the cached API response. Main-queue boundary callbacks explicitly enter MainActor; repeated start hooks remove old observers before registering replacements. Release complete-check build passed without clip-plugin diagnostics. The actual model/plugin compile in Swift 6 with deterministic AVPlayer stubs, checking independent player skip histories, manual skip and observer cleanup; real playback integration remains a final gate.
+- Playback response models, all their stored nested values, PlayInfo and PlayContextSnapshot now have checked Sendable conformances. Release complete-check build passed without PlayContextCache diagnostics. The actual model graph compiles in Swift 6; regression checks cover decoding, history time conversion and independent chapter/play-info copies.
+
 ## Remaining
 
-- Immutable playback response models and cache snapshots; clip skip state ownership.
 - Other persisted state outside Settings (account/session and filtering/network workers).
 - Network generic results, signing/account/session state and response models.
 - Live websocket/provider and casting socket/server ownership.

@@ -7,21 +7,21 @@
 
 import Foundation
 
-struct PlayContextKey: Hashable {
+struct PlayContextKey: Hashable, Sendable {
     let aid: Int
     let cid: Int
     let epid: Int
     let seasonId: Int
 }
 
-struct PlayContextSnapshot {
+struct PlayContextSnapshot: Sendable {
     let cid: Int
     let playerInfo: PlayerInfo?
     let videoPlayURLInfo: VideoPlayURLInfo
     var detail: VideoDetail?
 }
 
-enum PlayContextMode: String, Hashable {
+enum PlayContextMode: String, Hashable, Sendable {
     case preview
     case regular
 
@@ -44,7 +44,7 @@ enum PlayContextMode: String, Hashable {
     }
 }
 
-private struct PlayContextEntryKey: Hashable {
+private struct PlayContextEntryKey: Hashable, Sendable {
     let contextKey: PlayContextKey
     let mode: PlayContextMode
 }

@@ -39,12 +39,17 @@ enum AVPlayerMetaUtils {
             guard !Task.isCancelled, player.currentItem === playerItem else { return }
             playerItem.externalMetadata.append(item)
 
-            let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            let artwork = makeArtwork(image: image)
             nowPlayingInfo[MPMediaItemPropertyArtwork] = artwork
         }
 
         guard !Task.isCancelled, player.currentItem === playerItem else { return }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nowPlayingInfo
+    }
+
+    nonisolated static func makeArtwork(image: UIImage) -> MPMediaItemArtwork {
+        // MediaPlayer requests artwork on its own background queue.
+        MPMediaItemArtwork(boundsSize: image.size) { _ in image }
     }
 
     static func createMetadataItem(for identifier: AVMetadataIdentifier, value: Any?) -> AVMetadataItem? {

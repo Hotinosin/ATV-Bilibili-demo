@@ -8,7 +8,7 @@
 import AVFoundation
 import Foundation
 
-final class PreparedPlayerMedia: @unchecked Sendable {
+final class PreparedPlayerMedia: Sendable {
     let asset: AVURLAsset
     let delegate: BilibiliVideoResourceLoaderDelegate
 

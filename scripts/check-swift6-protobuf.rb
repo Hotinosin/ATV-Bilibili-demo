@@ -18,9 +18,19 @@ swift = source + <<~SWIFT
           original.id = 123
           original.content = "round trip"
           original.progress = 4000
+          original.midHash = "owner"
+          original.idStr = "123"
+          original.animation = "effect"
+          original.colorful = .vipGradualColor
           let data = try original.serializedData()
           var copy = try DanmakuElem(serializedBytes: data)
           assert(copy == original)
+          let json = try original.jsonString()
+          let text = original.textFormatString()
+          assert(json.contains("VipGradualColor") && json.contains("midHash") && json.contains("animation"))
+          let jsonDecoded = try DanmakuElem(jsonString: json)
+          let textDecoded = try DanmakuElem(textFormatString: text)
+          assert(jsonDecoded == original && textDecoded == original)
           copy.content = "independent"
           assert(original.content == "round trip")
           var config = DanmuWebPlayerConfig()
@@ -31,6 +41,8 @@ swift = source + <<~SWIFT
           config.dmarea = 50
           let decoded = try DanmuWebPlayerConfig(serializedBytes: config.serializedData())
           assert(decoded == config && configCopy.dmarea == 0)
+          let configJSONDecoded = try DanmuWebPlayerConfig(jsonString: configCopy.jsonString())
+          assert(configJSONDecoded == configCopy)
           assert(!DanmuWebPlayerConfig().dmSwitch)
           print("PASS: Swift 6 actual protobuf model, enum cases and binary round trip")
       }

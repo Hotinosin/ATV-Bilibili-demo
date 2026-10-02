@@ -12,7 +12,8 @@ import Swifter
 import SwiftyJSON
 import UIKit
 
-class BiliBiliUpnpDMR: NSObject {
+@MainActor
+final class BiliBiliUpnpDMR: NSObject {
     static let shared = BiliBiliUpnpDMR()
 
     private let ssdpHost = "239.255.255.250"
@@ -20,17 +21,15 @@ class BiliBiliUpnpDMR: NSObject {
     private let httpPort: in_port_t = 9958
     private let mockServerName = "Linux/3.0.0, UPnP/1.0, Platinum/1.0.5.13"
 
-    private let udpQueue = DispatchQueue(label: "com.bilibili.upnp.udp")
-
     weak var currentPlugin: BUpnpPlugin?
 
     private var udp: GCDAsyncUdpSocket!
     private var httpServer = HttpServer()
-    private var connectedSockets = [GCDAsyncSocket]()
     @MainActor private var sessions = Set<NVASession>()
     private var started = false
     private var ip: String?
     private var boardcastTimer: Timer?
+    private var observersRegistered = false
 
     private lazy var serverInfo: String = {
         let file = Bundle.main.url(forResource: "DLNAInfo", withExtension: "xml")!
@@ -64,42 +63,50 @@ class BiliBiliUpnpDMR: NSObject {
 
     override private init() { super.init() }
     func start() {
-        startIfNeed()
-        NotificationCenter.default.addObserver(self, selector: #selector(didEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(willEnterForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
+        if !observersRegistered {
+            observersRegistered = true
+            NotificationCenter.default.addObserver(self, selector: #selector(didEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(willEnterForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
+        }
 
-        httpServer["/description.xml"] = { [weak self] req in
+        let serverInfo = serverInfo
+        let nirvanaControl = nirvanaControl
+        let avTransportScpd = avTransportScpd
+
+        httpServer["/description.xml"] = { req in
             Logger.debug("handel serverInfo")
-            return HttpResponse.ok(.text(self?.serverInfo ?? ""))
+            return HttpResponse.ok(.text(serverInfo))
         }
 
         httpServer["/projection"] = nvasocket(uuid: bUuid, didConnect: { [weak self] session in
             Logger.info("session connected \(session)")
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
+                guard session.isActive, self?.started == true else { return }
                 self?.sessions.insert(session)
             }
         }, didDisconnect: { [weak self] session in
             Logger.info("session disconnect \(session)")
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 self?.sessions.remove(session)
             }
         }, processor: { [weak self] session, frame in
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
+                guard session.isActive, self?.started == true else { return }
                 self?.handleEvent(frame: frame, session: session)
             }
         })
 
         httpServer["/dlna/NirvanaControl.xml"] = {
-            [weak self] req in
+            req in
             Logger.debug("handle NirvanaControl")
-            let txt = self?.nirvanaControl ?? ""
+            let txt = nirvanaControl
             return HttpResponse.ok(.text(txt))
         }
 
         httpServer.get["/dlna/AVTransport.xml"] = {
-            [weak self] req in
+            req in
             Logger.debug("handle AVTransport.xml")
-            let txt = self?.avTransportScpd ?? ""
+            let txt = avTransportScpd
             return HttpResponse.ok(.text(txt))
         }
 
@@ -124,12 +131,16 @@ class BiliBiliUpnpDMR: NSObject {
             }
             return HttpResponse.internalServerError(nil)
         }
+        startIfNeed()
     }
 
     func stop() {
         boardcastTimer?.invalidate()
         boardcastTimer = nil
         udp?.close()
+        udp = nil
+        sessions.forEach { $0.finish() }
+        sessions.removeAll()
         httpServer.stop()
         started = false
         Logger.info("dmr stopped")
@@ -150,7 +161,7 @@ class BiliBiliUpnpDMR: NSObject {
         guard Settings.enableDLNA else { return }
         ip = getIPAddress()
         do {
-            udp = GCDAsyncUdpSocket(delegate: self, delegateQueue: udpQueue)
+            udp = GCDAsyncUdpSocket(delegate: self, delegateQueue: .main)
             try? udp.enableBroadcast(true)
             try? udp.enableReusePort(true)
             try? udp.bind(toPort: ssdpPort)
@@ -169,12 +180,13 @@ class BiliBiliUpnpDMR: NSObject {
         }
         boardcastTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) {
             [weak self] _ in
-            guard let self else { return }
-            guard started else { return }
-            guard let notify = getSSDPNotify(),
-                  let data = notify.data(using: .utf8)
-            else { return }
-            udp.send(data, toHost: ssdpHost, port: ssdpPort, withTimeout: 1, tag: 0)
+            MainActor.assumeIsolated {
+                guard let self, self.started else { return }
+                guard let notify = self.getSSDPNotify(),
+                      let data = notify.data(using: .utf8)
+                else { return }
+                self.udp.send(data, toHost: self.ssdpHost, port: self.ssdpPort, withTimeout: 1, tag: 0)
+            }
         }
     }
 
@@ -192,7 +204,7 @@ class BiliBiliUpnpDMR: NSObject {
                     if name == "en0" || name == "en1" || name == "en2" || name == "en3" || name == "en4" {
                         var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
                         getnameinfo(interface.ifa_addr, socklen_t(interface.ifa_addr.pointee.sa_len), &hostname, socklen_t(hostname.count), nil, socklen_t(0), NI_NUMERICHOST)
-                        address = String(cString: hostname)
+                        address = String(decoding: hostname.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
                         if name == "en0" {
                             break
                         }
@@ -371,8 +383,9 @@ extension BiliBiliUpnpDMR {
     }
 }
 
-extension BiliBiliUpnpDMR: GCDAsyncUdpSocketDelegate {
+extension BiliBiliUpnpDMR: @preconcurrency GCDAsyncUdpSocketDelegate {
     func udpSocket(_ sock: GCDAsyncUdpSocket, didReceive data: Data, fromAddress address: Data, withFilterContext filterContext: Any?) {
+        guard started, udp === sock else { return }
         var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
         address.withUnsafeBytes { (pointer: UnsafeRawBufferPointer) in
             let sockaddrPtr = pointer.bindMemory(to: sockaddr.self)
@@ -381,7 +394,7 @@ extension BiliBiliUpnpDMR: GCDAsyncUdpSocketDelegate {
                 return
             }
         }
-        var ipAddress = String(cString: hostname)
+        var ipAddress = String(decoding: hostname.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         ipAddress = ipAddress.replacingOccurrences(of: "::ffff:", with: "")
         let str = String(data: data, encoding: .utf8)
         if str?.contains("ssdp:discover") == true {

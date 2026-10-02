@@ -9,21 +9,25 @@ import AVFoundation
 import UIKit
 import Vision
 
-class VMaskProvider: MaskProvider {
-    let queue = DispatchQueue(label: "bodydetect")
+@MainActor
+final class VMaskProvider: MaskProvider {
     weak var videoOutput: AVPlayerItemVideoOutput?
     var processing = false
-    lazy var context: CIContext = .init(options: [.useSoftwareRenderer: false,
-                                                  .cacheIntermediates: false,
-                                                  .name: "vn"])
+    private let worker = VisionMaskWorker()
+    private var maskTask: Task<Void, Never>?
+    private var running = false
+    private var layoutFrame: CGRect?
 
-    private let requestHandler = VNSequenceRequestHandler()
-    private lazy var segmentationRequest: VNGeneratePersonSegmentationRequest = {
-        let segmentation = VNGeneratePersonSegmentationRequest()
-        segmentation.qualityLevel = .balanced
-        segmentation.outputPixelFormat = kCVPixelFormatType_OneComponent8
-        return segmentation
-    }()
+    func start() { running = true }
+
+    func stop() {
+        running = false
+        maskTask?.cancel()
+        maskTask = nil
+        processing = false
+    }
+
+    isolated deinit { maskTask?.cancel() }
 
     var videoSize: CGSize?
     lazy var layer = CALayer()
@@ -31,7 +35,7 @@ class VMaskProvider: MaskProvider {
 
     @MainActor
     func getMask(for time: CMTime, frame: CGRect, onGet: @escaping @MainActor @Sendable (CALayer) -> Void) {
-        guard !processing else {
+        guard running, !processing else {
             Logger.debug("drop frame")
             return
         }
@@ -47,7 +51,9 @@ class VMaskProvider: MaskProvider {
             return
         }
 
-        if videoSize == nil {
+        if videoSize == nil || layoutFrame != frame {
+            layoutFrame = frame
+            layer.sublayers = nil
             let width = CGFloat(CVPixelBufferGetWidth(pixelBuffer))
             let height = CGFloat(CVPixelBufferGetHeight(pixelBuffer))
 
@@ -78,17 +84,18 @@ class VMaskProvider: MaskProvider {
         }
 
         let ciImage = CIImage(cvImageBuffer: pixelBuffer)
-        queue.async {
-            guard let image = self.bodyDetect(buffer: ciImage, videoSize: self.videoSize!) else {
-                self.processing = false
-                return
-            }
-            DispatchQueue.main.async {
-                self.maskLayer.contents = image
-                self.layer.frame = frame
-                onGet(self.layer)
-                self.processing = false
-            }
+        guard let videoSize else { processing = false; return }
+        let worker = worker
+        maskTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
+            let image = await worker.bodyDetect(buffer: ciImage, videoSize: videoSize)
+            guard !Task.isCancelled, let self, self.running else { return }
+            self.processing = false
+            self.maskTask = nil
+            guard let image else { return }
+            self.maskLayer.contents = image
+            self.layer.frame = frame
+            onGet(self.layer)
         }
     }
 
@@ -97,6 +104,13 @@ class VMaskProvider: MaskProvider {
     }
 
     func setVideoOutout(ouput: AVPlayerItemVideoOutput) {
+        maskTask?.cancel()
+        maskTask = nil
+        processing = false
+        videoSize = nil
+        layoutFrame = nil
+        layer.sublayers = nil
+        maskLayer.contents = nil
         videoOutput = ouput
     }
 
@@ -104,7 +118,22 @@ class VMaskProvider: MaskProvider {
         return 10
     }
 
+}
+
+private actor VisionMaskWorker {
+    private let context = CIContext(options: [.useSoftwareRenderer: false,
+                                             .cacheIntermediates: false,
+                                             .name: "vn"])
+    private let requestHandler = VNSequenceRequestHandler()
+    private lazy var segmentationRequest: VNGeneratePersonSegmentationRequest = {
+        let segmentation = VNGeneratePersonSegmentationRequest()
+        segmentation.qualityLevel = .balanced
+        segmentation.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        return segmentation
+    }()
+
     func bodyDetect(buffer: CIImage, videoSize: CGSize) -> CGImage? {
+        guard !Task.isCancelled else { return nil }
         do {
             try requestHandler.perform([segmentationRequest], on: buffer)
             guard let mask = segmentationRequest.results?.first else { return nil }

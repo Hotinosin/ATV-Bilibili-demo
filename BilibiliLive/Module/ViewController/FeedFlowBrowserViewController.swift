@@ -154,7 +154,7 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
         reloadData()
     }
 
-    deinit {
+    isolated deinit {
         NotificationCenter.default.removeObserver(self)
         previewTask?.cancel()
         playbackWarmupTask?.cancel()

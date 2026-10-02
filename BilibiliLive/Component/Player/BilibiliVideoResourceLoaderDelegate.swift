@@ -11,8 +11,12 @@ import AVFoundation
 import Swifter
 import SwiftyJSON
 import UIKit
+import Synchronization
 
-class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate {
+// Configuration is private and frozen before publication. Runtime cache and
+// diagnostics use Mutex; SIDX work belongs to its actor. Server lifetime is
+// confined to initialization/deinitialization, never asynchronous requests.
+final class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
     enum URLs {
         static let customScheme = "atv"
         static let customPrefix = customScheme + "://list/"
@@ -35,7 +39,7 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
     private let badRequestErrorCode = 455
 
     private var playlists = [String]()
-    private var subtitles = [String: String]()
+    private let subtitles = Mutex<[String: String]>([:])
     private var videoInfo = [PlaybackInfo]()
     // Keep SIDX selection scoped to this playback session. A shared cache can
     // leak the CDN chosen for one player into another concurrent player (for
@@ -56,10 +60,15 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
     /// 首选视频流的声明带宽（bps），access log 的 indicatedBitrate 尚未就绪时作健康检测兜底
     private(set) var primaryVideoBandwidth = 0
     /// 最近一次生成媒体播放列表时实际选用的分片 host
-    private(set) var currentSegmentHost: String?
+    private let segmentHost = Mutex<String?>(nil)
+    var currentSegmentHost: String? { segmentHost.withLock { $0 } }
     /// 播放中途检测到当前 host 吞吐撑不住时，外部（BVideoPlayPlugin）指定的优先 host，
     /// sidx 探测会把它排到候选队首，覆盖默认 URL 顺序
     private var preferredHost: String?
+    init(info: VideoPlayURLInfo, subtitles: [SubtitleData], aid: Int, maxQuality: Int? = nil, streamIndex: Int? = nil, preferredHost: String? = nil) {
+        super.init()
+        setBilibili(info: info, subtitles: subtitles, aid: aid, maxQuality: maxQuality, streamIndex: streamIndex, preferredHost: preferredHost)
+    }
     deinit {
         cancelPendingIndexLoads()
         httpServer.stop()
@@ -183,7 +192,7 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
               var offset = Int(offsetStr),
               let sidxResult = sidxResult
         else {
-            currentSegmentHost = URLComponents(string: info.url)?.host
+            segmentHost.withLock { $0 = URLComponents(string: info.url)?.host }
             return """
             #EXTM3U
             #EXT-X-VERSION:7
@@ -201,7 +210,7 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         // 首选 CDN 挂掉时 segment 会整体切到探测成功的备用 URL
         let segment = sidxResult.sidx
         let segmentURL = sidxResult.url
-        currentSegmentHost = URLComponents(string: segmentURL)?.host
+        segmentHost.withLock { $0 = URLComponents(string: segmentURL)?.host }
         var playList = """
         #EXTM3U
         #EXT-X-VERSION:7
@@ -316,7 +325,7 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         playlists.append(playList)
     }
 
-    func setBilibili(info: VideoPlayURLInfo, subtitles: [SubtitleData], aid: Int, maxQuality: Int? = nil, streamIndex: Int? = nil, preferredHost: String? = nil) {
+    private func setBilibili(info: VideoPlayURLInfo, subtitles: [SubtitleData], aid: Int, maxQuality: Int? = nil, streamIndex: Int? = nil, preferredHost: String? = nil) {
         playInfo = info
         self.aid = aid
         self.preferredHost = preferredHost
@@ -339,7 +348,7 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         // 1. 如果用户手动选择了具体的流（streamIndex 不为 nil），只使用该流
         // 2. 如果用户手动选择了画质（maxQuality 不为 nil），只保留该画质的流（强制模式）
         // 3. 如果是默认模式，使用设置限制并保留多级画质作为后备（自适应模式）
-        if let streamIndex = streamIndex, streamIndex < info.dash.video.count {
+        if let streamIndex = streamIndex, info.dash.video.indices.contains(streamIndex) {
             // 用户选择了具体的流，直接使用该流
             videos = [info.dash.video[streamIndex]]
         } else if let maxQuality = maxQuality {
@@ -412,8 +421,8 @@ class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelega
         }
 
         if hasSubtitle {
-            try? httpServer.start(0)
             bindHttpServer()
+            try? httpServer.start(0)
             httpPort = (try? httpServer.port()) ?? 0
         }
         for subtitle in subtitles {
@@ -490,30 +499,41 @@ private extension BilibiliVideoResourceLoaderDelegate {
         }
 
         if urlStr.hasPrefix(URLs.customPrefix), let index = Int(customUrl.lastPathComponent) {
+            guard playlists.indices.contains(index) else {
+                reportError(loadingRequest, withErrorCode: badRequestErrorCode)
+                return
+            }
             let playlist = playlists[index]
             report(loadingRequest, content: playlist)
             return
         }
         if urlStr.hasPrefix(URLs.customDashPrefix), let index = Int(customUrl.lastPathComponent) {
+            guard videoInfo.indices.contains(index) else {
+                reportError(loadingRequest, withErrorCode: badRequestErrorCode)
+                return
+            }
             let info = videoInfo[index]
             Task {
                 report(loadingRequest, content: await getVideoPlayList(info: info))
             }
+            return
         }
         if urlStr.hasPrefix(URLs.customSubtitlePrefix) {
             let url = String(urlStr.dropFirst(URLs.customSubtitlePrefix.count))
             let req = url.removingPercentEncoding ?? url
             Task {
                 do {
-                    if subtitles[req] == nil {
-                        let content = try await WebRequest.requestSubtitle(url: URL(string: req)!)
+                    if subtitles.withLock({ $0[req] }) == nil {
+                        guard let subtitleURL = URL(string: req) else { throw URLError(.badURL) }
+                        let content = try await WebRequest.requestSubtitle(url: subtitleURL)
                         let vtt = BVideoUrlUtils.convertToVTT(subtitle: content)
-                        subtitles[req] = vtt
+                        subtitles.withLock { $0[req] = vtt }
                     }
-                    let port = try self.httpServer.port()
-                    let url = "http://127.0.0.1:\(port)/subtitle?u=" + url
-                    let redirectRequest = URLRequest(url: URL(string: url)!)
-                    let redirectResponse = HTTPURLResponse(url: URL(string: url)!, statusCode: 302, httpVersion: nil, headerFields: nil)
+                    guard httpPort > 0,
+                          let redirectURL = URL(string: "http://127.0.0.1:\(httpPort)/subtitle?u=" + url)
+                    else { throw URLError(.badURL) }
+                    let redirectRequest = URLRequest(url: redirectURL)
+                    let redirectResponse = HTTPURLResponse(url: redirectURL, statusCode: 302, httpVersion: nil, headerFields: nil)
 
                     loadingRequest.redirect = redirectRequest
                     loadingRequest.response = redirectResponse
@@ -525,6 +545,7 @@ private extension BilibiliVideoResourceLoaderDelegate {
             }
             return
         }
+        reportError(loadingRequest, withErrorCode: badRequestErrorCode)
         Logger.debug("handle loading \(customUrl)")
     }
 
@@ -532,7 +553,7 @@ private extension BilibiliVideoResourceLoaderDelegate {
         httpServer["/subtitle"] = { [weak self] req in
             if let url = req.queryParams.first(where: { $0.0 == "u" })?.1 {
                 let req = url.removingPercentEncoding ?? url
-                if let content = self?.subtitles[req] {
+                if let content = self?.subtitles.withLock({ $0[req] }) {
                     return HttpResponse.ok(.text(content))
                 }
             }

@@ -10,25 +10,29 @@ import Foundation
 @_spi(WebSocket) import Alamofire
 import SwiftyJSON
 
-class LiveDanMuProvider: DanmuProviderProtocol {
+@MainActor
+final class LiveDanMuProvider: DanmuProviderProtocol {
     let observerPlayerTime = false
     let enableDanmuRemoveDup: Bool
     var onSendTextModel = PassthroughSubject<DanmakuTextCellModel, Never>()
 
     private var websocket: WebSocketRequest?
+    private var generation = 0
     private var heartBeatTimer: Timer?
     private let roomID: Int
     private var token = ""
     private var danmuSet = Set<String>()
     private var danmuSetClearTimer: Timer?
-    private let brotliDcompressor = BrotliDecompressor()
+    private let decoder = LiveDanmuDecoder()
+    private var incomingData: AsyncStream<Data>.Continuation?
+    private var decodeTask: Task<Void, Never>?
 
     init(roomID: Int, removeDup: Bool) {
         self.roomID = roomID
         enableDanmuRemoveDup = removeDup
     }
 
-    deinit {
+    isolated deinit {
         stop()
     }
 
@@ -36,7 +40,9 @@ class LiveDanMuProvider: DanmuProviderProtocol {
 
     func start() async throws {
         stop()
+        let requestedGeneration = generation
         let info = try await WebRequest.requestDanmuServerInfo(roomID: roomID)
+        guard !Task.isCancelled, generation == requestedGeneration else { return }
         guard let server = info.host_list.first else {
             Logger.info("Get room server info Fail")
             return
@@ -47,28 +53,64 @@ class LiveDanMuProvider: DanmuProviderProtocol {
         afheaders.add(.userAgent(Keys.userAgent))
         afheaders.add(HTTPHeader(name: "Referer", value: Keys.referer))
 
-        websocket = AF.webSocketRequest(to: "wss://\(server.host):\(server.wss_port)/sub", headers: afheaders).streamMessageEvents { [weak self] event in
-            self?.handleWebsocketEvent(event: event)
+        // Keep recent live messages rather than retaining an unbounded backlog.
+        let stream = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(32))
+        incomingData = stream.continuation
+        let decoder = decoder
+        decodeTask = Task { @MainActor [weak self] in
+            for await data in stream.stream {
+                guard !Task.isCancelled else { return }
+                let messages = await decoder.decode(data)
+                guard !Task.isCancelled, let self, self.generation == requestedGeneration else { return }
+                for message in messages {
+                    let model = DanmakuTextCellModel(str: message.text)
+                    if message.superChat {
+                        model.type = .top
+                        model.displayTime = 60
+                    }
+                    self.sentDanmuModel(model)
+                }
+            }
+        }
+
+        websocket = AF.webSocketRequest(to: "wss://\(server.host):\(server.wss_port)/sub", headers: afheaders).streamMessageEvents(on: .main) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, self.generation == requestedGeneration else { return }
+                self.handleWebsocketEvent(event: event)
+            }
         }
 
         if enableDanmuRemoveDup {
             danmuSetClearTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) {
                 [weak self] _ in
-                self?.danmuSet.removeAll(keepingCapacity: true)
+                MainActor.assumeIsolated {
+                    self?.danmuSet.removeAll(keepingCapacity: true)
+                }
             }
         }
     }
 
     func stop() {
+        generation += 1
+        incomingData?.finish()
+        incomingData = nil
+        decodeTask?.cancel()
+        decodeTask = nil
         websocket?.close(sending: .normalClosure)
+        websocket = nil
         heartBeatTimer?.invalidate()
+        heartBeatTimer = nil
         danmuSet.removeAll()
         danmuSetClearTimer?.invalidate()
+        danmuSetClearTimer = nil
     }
 
     private func setupHeartBeat() {
+        heartBeatTimer?.invalidate()
         heartBeatTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true, block: { [weak self] _ in
-            self?.sendHeartBeat()
+            MainActor.assumeIsolated {
+                self?.sendHeartBeat()
+            }
         })
         sendHeartBeat()
     }
@@ -93,40 +135,49 @@ class LiveDanMuProvider: DanmuProviderProtocol {
 
 // MARK: Data parse
 
-extension LiveDanMuProvider {
-    private func parseData(data: Data) {
-        let header = LiveWSHeader.decode(data: data)
-        let contentData = data.subdata(in: Int(header.headerSize)..<Int(header.size))
-        let operatorType = OperatorType(rawValue: header.operatorType)
-        switch operatorType {
-        case nil:
-            assertionFailure()
-        case .authReply:
-            print("get authReply")
-        case .heaerBeatReply:
-            print("get heaerBeatReply")
-        case .normal:
-            if header.protocolType == 0 {
-                parseNormalData(data: contentData)
-            } else if let data = brotliDcompressor.decompressed(compressed: contentData) {
-                parseData(data: data)
-            } else {
-                parseNormalData(data: contentData)
-            }
-        default:
-            print("get", operatorType?.rawValue ?? 0)
-        }
+private struct LiveDanmuMessage: Sendable {
+    let text: String
+    let superChat: Bool
+}
 
-        let nextData = data.dropFirst(Int(header.size))
-        if nextData.count > header.headerSize {
-            parseData(data: Data(nextData))
+private actor LiveDanmuDecoder {
+    private let brotliDcompressor = BrotliDecompressor()
+
+    func decode(_ data: Data) -> [LiveDanmuMessage] {
+        var messages = [LiveDanmuMessage]()
+        parseData(data: data, depth: 0, messages: &messages)
+        return messages
+    }
+
+    private func parseData(data: Data, depth: Int, messages: inout [LiveDanmuMessage]) {
+        guard depth < 16 else { return }
+        var data = data
+        while data.count >= 16 {
+            guard !Task.isCancelled else { return }
+            guard let header = LiveWSHeader.decode(data: data) else { return }
+            let contentData = data.subdata(in: Int(header.headerSize)..<Int(header.size))
+            let operatorType = OperatorType(rawValue: header.operatorType)
+            switch operatorType {
+            case .normal:
+                if header.protocolType == 0 {
+                    messages.append(contentsOf: parseNormalData(data: contentData))
+                } else if let data = brotliDcompressor.decompressed(compressed: contentData) {
+                    parseData(data: data, depth: depth + 1, messages: &messages)
+                } else {
+                    messages.append(contentsOf: parseNormalData(data: contentData))
+                }
+            default:
+                break
+            }
+            data = Data(data.dropFirst(Int(header.size)))
         }
     }
 
-    private func parseNormalData(data: Data) {
+    private func parseNormalData(data: Data) -> [LiveDanmuMessage] {
+        var messages = [LiveDanmuMessage]()
         guard let dataStr = String(data: data, encoding: .utf8) else {
             print("decode fail")
-            return
+            return []
         }
         dataStr.components(separatedBy: CharacterSet.controlCharacters)
             .map { JSON(parseJSON: $0) }
@@ -135,31 +186,29 @@ extension LiveDanMuProvider {
                 switch cmd {
                 case "DANMU_MSG":
                     if let str = json["info"][1].string {
-                        let model = DanmakuTextCellModel(str: str)
-                        sentDanmuModel(model)
+                        messages.append(LiveDanmuMessage(text: str, superChat: false))
                     }
                 case "DM_INTERACTION":
                     guard let data = json["data"]["data"].string else { return }
                     let comboArr = JSON(parseJSON: data)["combo"]
                     for combo in comboArr.arrayValue {
                         if let str = combo["content"].string {
-                            let model = DanmakuTextCellModel(str: str)
-                            sentDanmuModel(model)
+                            messages.append(LiveDanmuMessage(text: str, superChat: false))
                         }
                     }
                 case "SUPER_CHAT_MESSAGE":
                     if let str = json["data"]["message"].string {
-                        let model = DanmakuTextCellModel(str: str)
-                        model.type = .top
-                        model.displayTime = 60
-                        sentDanmuModel(model)
+                        messages.append(LiveDanmuMessage(text: str, superChat: true))
                     }
                 default:
                     break
                 }
             }
+        return messages
     }
+}
 
+extension LiveDanMuProvider {
     private func sentDanmuModel(_ model: DanmakuTextCellModel) {
         if enableDanmuRemoveDup {
             if danmuSet.contains(model.text) {
@@ -184,7 +233,7 @@ extension LiveDanMuProvider {
             Logger.info("websocket disconnected")
         case let .receivedMessage(message):
             if case let .data(data) = message {
-                parseData(data: data)
+                incomingData?.yield(data)
             }
         default:
             Logger.warn(event)
@@ -209,13 +258,17 @@ private struct LiveWSHeader {
         return headerData
     }
 
-    static func decode(data: Data) -> LiveWSHeader {
-        var header = (data as NSData).bytes.bindMemory(to: LiveWSHeader.self, capacity: data.count).pointee
+    static func decode(data: Data) -> LiveWSHeader? {
+        guard data.count >= 16 else { return nil }
+        var header = data.withUnsafeBytes { $0.loadUnaligned(as: LiveWSHeader.self) }
         header.headerSize = header.headerSize.bigEndian
         header.protocolType = header.protocolType.bigEndian
         header.operatorType = header.operatorType.bigEndian
         header.sequence = header.sequence.bigEndian
         header.size = header.size.bigEndian
+        guard header.headerSize >= 16,
+              header.size >= header.headerSize,
+              Int(header.size) <= data.count else { return nil }
         return header
     }
 }

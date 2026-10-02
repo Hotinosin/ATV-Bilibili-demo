@@ -11,7 +11,7 @@ import Foundation
 import SwiftyXMLParser
 import UIKit
 
-struct Danmu: Codable {
+struct Danmu: Codable, Sendable {
     var text: String
     var time: TimeInterval
     var mode: Int32 = 1
@@ -36,12 +36,13 @@ struct Danmu: Codable {
     }
 }
 
-class VideoDanmuProvider: DanmuProviderProtocol {
+@MainActor
+final class VideoDanmuProvider: DanmuProviderProtocol {
     private var cid: Int!
     private let enableDanmuFilter: Bool
     private let enableDanmuRemoveDup: Bool
-    private var allDanmus = [Danmu]()
-    private var playingDanmus = [Danmu]()
+    private var generation = 0
+    private var loadTasks = [Int: Task<Void, Never>]()
 
     let observerPlayerTime: Bool = true
     let onSendTextModel = PassthroughSubject<DanmakuTextCellModel, Never>()
@@ -68,6 +69,7 @@ class VideoDanmuProvider: DanmuProviderProtocol {
     }
 
     func prepareVideo(cid id: Int, startPos: Int) {
+        stop()
         cid = id
         upDanmus.removeAll()
         segmentDanmus.removeAll(keepingCapacity: true)
@@ -82,6 +84,18 @@ class VideoDanmuProvider: DanmuProviderProtocol {
         segmentStatuses[segmentIdx] = true
     }
 
+    func stop() {
+        generation += 1
+        loadTasks.values.forEach { $0.cancel() }
+        loadTasks.removeAll()
+        cid = nil
+        upDanmus.removeAll()
+        segmentDanmus.removeAll()
+        segmentStatuses.removeAll()
+    }
+
+    isolated deinit { loadTasks.values.forEach { $0.cancel() } }
+
     func loadInitialDanmu(startPos: Int) async {
         async let view: () = fetchDanmuView()
         async let list: () = fetchDanmuList(getSegmentIdx(time: TimeInterval(startPos)))
@@ -92,15 +106,16 @@ class VideoDanmuProvider: DanmuProviderProtocol {
     @MainActor
     func fetchDanmuView() async {
         guard let requestedCid = cid else { return }
+        let requestedGeneration = generation
         var reply: DmWebViewReply
         do {
             reply = try await WebRequest.requestDanmuWebView(cid: requestedCid)
         } catch let err {
-            Logger.warn("[dm] cid:\(cid!) requestDanmuWebView error: \(err)")
+            Logger.warn("[dm] cid:\(requestedCid) requestDanmuWebView error: \(err)")
             return
         }
 
-        guard !Task.isCancelled, cid == requestedCid else { return }
+        guard !Task.isCancelled, cid == requestedCid, generation == requestedGeneration else { return }
         var dms = reply.commandDms
             .filter { $0.command == "#UP#" }
             .map { Danmu(upDm: $0) }
@@ -113,17 +128,18 @@ class VideoDanmuProvider: DanmuProviderProtocol {
     @MainActor
     func fetchDanmuList(_ idx: Int) async {
         guard let requestedCid = cid else { return }
+        let requestedGeneration = generation
         var reply: DmSegMobileReply
         do {
             reply = try await WebRequest.requestDanmuList(cid: requestedCid, segmentIdx: idx)
         } catch let err {
-            guard cid == requestedCid else { return }
+            guard !Task.isCancelled, cid == requestedCid, generation == requestedGeneration else { return }
             segmentStatuses[idx] = nil // 等待下次重试
             Logger.warn("[dm] cid:\(cid!) sidx:\(idx) requestDanmuList error: \(err)")
             return
         }
 
-        guard !Task.isCancelled, cid == requestedCid, abs(idx - retainedSegmentIdx) <= 1 else { return }
+        guard !Task.isCancelled, cid == requestedCid, generation == requestedGeneration, abs(idx - retainedSegmentIdx) <= 1 else { return }
         var dms = reply.elems
             .filter { $0.mode <= 5 }
 
@@ -150,8 +166,12 @@ class VideoDanmuProvider: DanmuProviderProtocol {
     private func fetchMoreDanmuInBackground(time: TimeInterval) {
         func fetchDanmuInBackground(_ idx: Int) {
             segmentStatuses[idx] = true
-            Task { @MainActor in
+            let requestedGeneration = generation
+            loadTasks[idx] = Task { @MainActor [weak self] in
+                guard let self, !Task.isCancelled else { return }
                 await self.fetchDanmuList(idx)
+                guard !Task.isCancelled, self.generation == requestedGeneration else { return }
+                self.loadTasks[idx] = nil
             }
             Logger.debug("[dm] cid:\(cid!) time:\(Int(time)) fetching sidx:\(idx)")
         }
@@ -181,6 +201,10 @@ class VideoDanmuProvider: DanmuProviderProtocol {
         let sidx = getSegmentIdx(time: time)
         if retainedSegmentIdx != sidx {
             retainedSegmentIdx = sidx
+            let obsolete = loadTasks.keys.filter { abs($0 - sidx) > 1 }
+            for idx in obsolete {
+                loadTasks.removeValue(forKey: idx)?.cancel()
+            }
             segmentDanmus = segmentDanmus.filter { abs($0.key - sidx) <= 1 }
             segmentStatuses = segmentStatuses.filter { abs($0.key - sidx) <= 1 }
         }

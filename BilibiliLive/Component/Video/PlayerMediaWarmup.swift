@@ -32,8 +32,7 @@ enum PlayerMediaFactory {
             "Referer": Keys.referer(for: aid),
         ]
         let asset = AVURLAsset(url: playURL, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
-        let delegate = BilibiliVideoResourceLoaderDelegate()
-        delegate.setBilibili(info: urlInfo,
+        let delegate = BilibiliVideoResourceLoaderDelegate(info: urlInfo,
                              subtitles: playerInfo?.subtitle?.subtitles ?? [],
                              aid: aid,
                              maxQuality: maxQuality,

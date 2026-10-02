@@ -191,7 +191,7 @@ final class VideoPlayerInfoTabsPlugin: NSObject, CommonPlayerPlugin {
     }
 }
 
-func sortedVideoInfoControllers(_ controllers: [UIViewController]) -> [UIViewController] {
+@MainActor func sortedVideoInfoControllers(_ controllers: [UIViewController]) -> [UIViewController] {
     let order = ["评论", "视频选集", "合集", "相关视频", "博主视频", "简介", "互动"]
     return controllers.sorted {
         (order.firstIndex(of: $0.title ?? "") ?? order.count) <

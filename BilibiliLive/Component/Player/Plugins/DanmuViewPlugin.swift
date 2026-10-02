@@ -9,10 +9,12 @@ import AVKit
 import Combine
 import UIKit
 
+@MainActor
 protocol DanmuProviderProtocol {
     var observerPlayerTime: Bool { get }
     var onSendTextModel: PassthroughSubject<DanmakuTextCellModel, Never> { get }
     func playerTimeChange(time: TimeInterval)
+    func stop()
 }
 
 @MainActor
@@ -107,6 +109,11 @@ extension DanmuViewPlugin: CommonPlayerPlugin {
             self.timeObserver = nil
         }
         currentPlayer = nil
+    }
+
+    func playerWillCleanUp(playerVC: AVPlayerViewController) {
+        danmuProvider.stop()
+        danMuView.clean()
     }
 
     func addViewToPlayerOverlay(container: UIView) {

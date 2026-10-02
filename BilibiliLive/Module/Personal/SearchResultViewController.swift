@@ -457,9 +457,16 @@ struct SearchResult: Decodable, Hashable {
 
 struct SearchList: Hashable {
     let title: String
-    let width = NSCollectionLayoutDimension.fractionalWidth(Settings.displayStyle.fractionalWidth)
+    let width: NSCollectionLayoutDimension
     let height: NSCollectionLayoutDimension
     let scrollingBehavior: UICollectionLayoutSectionOrthogonalScrollingBehavior
+
+    @MainActor init(title: String, height: NSCollectionLayoutDimension, scrollingBehavior: UICollectionLayoutSectionOrthogonalScrollingBehavior) {
+        self.title = title
+        self.width = .fractionalWidth(Settings.displayStyle.fractionalWidth)
+        self.height = height
+        self.scrollingBehavior = scrollingBehavior
+    }
 }
 
 struct SearchLiveResult: Decodable, Hashable {

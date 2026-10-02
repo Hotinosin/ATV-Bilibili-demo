@@ -8,7 +8,7 @@
 import UIKit
 
 extension UICollectionView.CellRegistration {
-    var cellProvider: (UICollectionView, IndexPath, Item) -> Cell {
+    @MainActor var cellProvider: @MainActor (UICollectionView, IndexPath, Item) -> Cell {
         return { collectionView, indexPath, item in
             collectionView.dequeueConfiguredReusableCell(
                 using: self,

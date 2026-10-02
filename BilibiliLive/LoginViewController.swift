@@ -65,6 +65,9 @@ class LoginViewController: UIViewController {
     var currentLevel: Int = 0, finalLevel: Int = 200
     var timer: Timer?
     var oauthKey: String = ""
+    private var validationGeneration = 0
+
+    isolated deinit { timer?.invalidate() }
 
     static func create() -> LoginViewController {
         LoginViewController()
@@ -82,6 +85,7 @@ class LoginViewController: UIViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        validationGeneration += 1
         qrcodeImageView.image = nil
         stopValidationTimer()
     }
@@ -130,9 +134,11 @@ class LoginViewController: UIViewController {
     }
 
     func initValidation() {
-        timer?.invalidate()
+        stopValidationTimer()
+        validationGeneration += 1
+        let generation = validationGeneration
         ApiRequest.requestLoginQR { [weak self] code, url in
-            guard let self else { return }
+            guard let self, self.validationGeneration == generation else { return }
             let image = self.generateQRCode(from: url)
             self.qrcodeImageView.image = image
             self.oauthKey = code
@@ -141,13 +147,18 @@ class LoginViewController: UIViewController {
     }
 
     func startValidationTimer() {
+        timer?.invalidate()
+        currentLevel = 0
         timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
-            guard let self = self else { return }
-            self.currentLevel += 1
-            if self.currentLevel > self.finalLevel {
-                self.stopValidationTimer()
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.currentLevel += 1
+                if self.currentLevel > self.finalLevel {
+                    self.stopValidationTimer()
+                    return
+                }
+                self.loopValidation()
             }
-            self.loopValidation()
         }
     }
 
@@ -163,18 +174,19 @@ class LoginViewController: UIViewController {
     }
 
     func loopValidation() {
+        let generation = validationGeneration
         ApiRequest.verifyLoginQR(code: oauthKey) {
             [weak self] state in
-            guard let self = self else { return }
+            guard let self, self.validationGeneration == generation else { return }
             switch state {
             case .expire:
                 self.initValidation()
             case .waiting:
                 break
             case let .success(token, cookies):
-                print(token)
                 AccountManager.shared.registerAccount(token: token, cookies: cookies) { [weak self] _ in
-                    self?.didValidationSuccess()
+                    guard let self, self.validationGeneration == generation else { return }
+                    self.didValidationSuccess()
                 }
             case .fail:
                 break

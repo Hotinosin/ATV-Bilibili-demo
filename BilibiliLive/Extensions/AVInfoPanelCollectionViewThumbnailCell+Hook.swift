@@ -9,6 +9,7 @@ import Foundation
 import ObjectiveC
 import UIKit
 
+@MainActor
 class AVInfoPanelCollectionViewThumbnailCellHook {
     @discardableResult
     static func start() -> Bool {

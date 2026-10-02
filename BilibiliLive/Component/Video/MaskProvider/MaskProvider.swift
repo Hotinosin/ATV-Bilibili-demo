@@ -6,6 +6,7 @@
 //
 import AVKit
 
+@MainActor
 protocol MaskProvider: AnyObject {
     func start()
     func stop()

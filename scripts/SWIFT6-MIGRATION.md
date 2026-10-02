@@ -62,6 +62,8 @@
 
 - Stage 16 feed/UI boundaries: DisplayData requires checked Sendable, so AnyDispplayData can conform without an unchecked wrapper. Existing internal value models satisfy the constraint; no stored UI reference was hidden by an exemption. The extracted production protocol/defaults, wrapper, append and snapshot logic compile/run in Swift 6 with synthetic display items, preserving duplicate/empty page behavior, refresh, pagination and old-recommendation sections. BLTabBarContentVCProtocol explicitly belongs to MainActor; the menu notification's guaranteed main-queue callback enters that actor. Release complete-check build passed with related diagnostics absent, and all 19 checks passed. Remaining UI registrations and provider/socket boundaries still need work.
 
+- Stage 17 playback logging timer: its native main-run-loop callback explicitly enters MainActor before reading player diagnostics. The extracted production start/stop implementation passes Swift 6 runtime checks for main-thread ticks, duplicate-start guard and no ticks after stop. Release complete-check build passed; mask-worker ownership remains pending and was not declared thread-safe merely to suppress diagnostics.
+
 ## Remaining
 
 - Other mutable state in filtering/network workers.

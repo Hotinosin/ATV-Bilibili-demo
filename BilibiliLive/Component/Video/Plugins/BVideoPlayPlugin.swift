@@ -62,7 +62,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         currentQualityId = playData.videoPlayURLInfo.quality
     }
 
-    deinit {
+    isolated deinit {
         networkLogTimer?.invalidate()
     }
 
@@ -137,7 +137,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     private func startNetworkLogging() {
         guard networkLogTimer == nil else { return }
         networkLogTimer = Timer.scheduledTimer(withTimeInterval: networkLogInterval, repeats: true) { [weak self] _ in
-            self?.logNetworkStatus()
+            MainActor.assumeIsolated { self?.logNetworkStatus() }
         }
     }
 

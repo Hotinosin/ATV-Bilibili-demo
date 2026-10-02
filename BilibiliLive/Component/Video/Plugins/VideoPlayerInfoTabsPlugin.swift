@@ -69,8 +69,10 @@ final class VideoPlayerInfoTabsPlugin: NSObject, CommonPlayerPlugin {
         }
         uploaderInfoViewController.onSelect = onSelect
         relatedInfoViewController.onSelect = onSelect
+        uploaderInfoViewController.onAppear = { [weak self] in
+            self?.loadUploaderEntriesIfNeeded()
+        }
         refreshDiscoveryTabs()
-        loadUploaderEntriesIfNeeded()
     }
 
     deinit {
@@ -95,7 +97,7 @@ final class VideoPlayerInfoTabsPlugin: NSObject, CommonPlayerPlugin {
     }
 
     private func loadUploaderEntriesIfNeeded() {
-        guard ownerMid > 0 else { return }
+        guard ownerMid > 0, uploaderLoadTask == nil else { return }
         uploaderLoadTask = Task { [weak self] in
             guard let self else { return }
             do {

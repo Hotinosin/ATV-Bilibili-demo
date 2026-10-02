@@ -323,6 +323,9 @@ class VideoPlayerViewController: CommonPlayerViewController {
 
     override func playerDidStart(player: AVPlayer) {
         loadingCoverView.isHidden = true
+        loadingCoverView.kf.cancelDownloadTask()
+        loadingCoverView.image = nil
+        initialCoverImage = nil
         loadingIndicator?.stopAnimating()
         loadingIndicator?.removeFromSuperview()
         loadingIndicator = nil

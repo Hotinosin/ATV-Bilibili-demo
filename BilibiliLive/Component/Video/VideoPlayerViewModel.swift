@@ -380,6 +380,9 @@ class VideoPlayerViewModel {
 
         // SpeedChangerPlugin creates the shared settings menu that later plugins extend.
         var plugins: [CommonPlayerPlugin] = [playSpeed, playplugin, danmu, upnp, debug, playlist]
+        if playMode != .preview {
+            plugins.append(VideoOnlineCountPlugin(aid: data.aid, cid: data.cid))
+        }
 
         if playMode == .regular || playMode == .feedFlow {
             let infoTabs = VideoPlayerInfoTabsPlugin(detail: data.detail,

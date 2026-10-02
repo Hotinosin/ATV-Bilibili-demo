@@ -25,10 +25,24 @@ class BMaskProvider: MaskProvider {
     init(info: PlayerInfo.MaskInfo, videoSize: CGSize) {
         self.info = info
         self.videoSize = videoSize
+    }
+
+    func start() {
+        guard downloadTask == nil else { return }
         downloadTask = Task(priority: .utility) { [weak self] in
             guard let self else { return }
             try? await self.download()
         }
+    }
+
+    func stop() {
+        downloadTask?.cancel()
+        downloadTask = nil
+        maskFramesLock.lock()
+        maskFrames.removeAll()
+        maskFramesLock.unlock()
+        shapeLayer.path = nil
+        lastTime = 0
     }
 
     deinit {
@@ -39,6 +53,7 @@ class BMaskProvider: MaskProvider {
         guard let url = info.mask_url?.addSchemeIfNeed() else { return }
         var lastTime: UInt32?
         let data = try await AF.request(url).serializingData().value
+        try Task.checkCancellation()
         let header = WebMaskInfoHeader.decode(data: data.prefix(16))
         let segments = header.segments
         var segmentsData = [SegmentData]()
@@ -86,6 +101,7 @@ class BMaskProvider: MaskProvider {
             var segmentFrames = [MaskFrame]()
             autoreleasepool {
                 while buffer2.count > 0 {
+                    if Task.isCancelled { return }
                     let offset = buffer2[0..<4].withUnsafeBytes({ $0.load(as: UInt32.self) }).bigEndian
                     let time = buffer2[8..<12].withUnsafeBytes({ $0.load(as: UInt32.self) }).bigEndian
 
@@ -174,6 +190,10 @@ class BMaskProvider: MaskProvider {
     private func appendMaskFrames(_ frames: [MaskFrame]) {
         guard !frames.isEmpty else { return }
         maskFramesLock.lock()
+        guard !Task.isCancelled else {
+            maskFramesLock.unlock()
+            return
+        }
         maskFrames.append(contentsOf: frames)
         maskFramesLock.unlock()
     }

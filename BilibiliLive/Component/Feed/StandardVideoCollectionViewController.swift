@@ -109,8 +109,7 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
     }
 
     func applyReloadedData(_ records: [T]) {
-        collectionVC.displayDatas = []
-        collectionVC.appendData(displayData: records)
+        collectionVC.appendData(displayData: records, replacing: true)
     }
 
     func reallyReloadData() async {

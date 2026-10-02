@@ -57,6 +57,13 @@ class DebugPlugin: NSObject, CommonPlayerPlugin {
         debugTimer?.invalidate()
     }
 
+    func playerWillCleanUp(playerVC: AVPlayerViewController) {
+        stopDebug()
+        debugView?.removeFromSuperview()
+        debugView = nil
+        player = nil
+    }
+
     private func startDebug() {
         if debugView == nil {
             debugView = UILabel()

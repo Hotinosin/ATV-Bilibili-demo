@@ -6,6 +6,7 @@
 //
 
 import AVKit
+import Combine
 import UIKit
 
 class MaskViewPugin: NSObject, CommonPlayerPlugin {
@@ -13,6 +14,9 @@ class MaskViewPugin: NSObject, CommonPlayerPlugin {
     var maskProvider: MaskProvider
     private var observer: Any?
     private var videoOutput: AVPlayerItemVideoOutput?
+    private weak var observedPlayer: AVPlayer?
+    private weak var outputItem: AVPlayerItem?
+    private var visibilitySubscription: AnyCancellable?
 
     init(maskView: UIView, maskProvider: MaskProvider) {
         self.maskView = maskView
@@ -20,26 +24,61 @@ class MaskViewPugin: NSObject, CommonPlayerPlugin {
     }
 
     func playerDidChange(player: AVPlayer) {
+        cleanUp()
+        observedPlayer = player
+        if Defaults.shared.showDanmu { maskProvider.start() }
         if maskProvider.needVideoOutput() {
             setUpOutput(player: player)
         }
 
         let timePerFrame = CMTime(value: 1, timescale: CMTimeScale(maskProvider.preferFPS()))
         observer = player.addPeriodicTimeObserver(forInterval: timePerFrame, queue: .main) {
-            [weak self] time in
-            guard let self, let maskView, !maskView.isHidden else { return }
+            [weak self, weak player] time in
+            guard let self, let player, observedPlayer === player, let maskView, !maskView.isHidden else { return }
             maskProvider.getMask(for: time, frame: maskView.frame) {
-                [weak maskView] maskLayer in
+                [weak self, weak player, weak maskView] maskLayer in
+                guard let player, self?.observedPlayer === player else { return }
                 maskView?.layer.mask = maskLayer
             }
         }
     }
 
     func playerDidCleanUp(player: AVPlayer) {
-        if let observer {
-            player.removeTimeObserver(observer)
+        cleanUp()
+    }
+
+    func playerWillCleanUp(playerVC: AVPlayerViewController) {
+        visibilitySubscription = nil
+        cleanUp()
+    }
+
+    func playerDidLoad(playerVC: AVPlayerViewController) {
+        visibilitySubscription = Defaults.shared.$showDanmu
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] enabled in
+                guard let self else { return }
+                if enabled, observedPlayer != nil {
+                    maskProvider.start()
+                } else {
+                    maskProvider.stop()
+                    maskView?.layer.mask = nil
+                }
+            }
+    }
+
+    private func cleanUp() {
+        maskProvider.stop()
+        if let observer, let observedPlayer {
+            observedPlayer.removeTimeObserver(observer)
         }
         observer = nil
+        observedPlayer = nil
+        if let videoOutput, let outputItem {
+            outputItem.remove(videoOutput)
+        }
+        videoOutput = nil
+        outputItem = nil
+        maskView?.layer.mask = nil
     }
 
     private func setUpOutput(player: AVPlayer) {
@@ -49,6 +88,7 @@ class MaskViewPugin: NSObject, CommonPlayerPlugin {
         ]
         let videoOutput = AVPlayerItemVideoOutput(pixelBufferAttributes: pixelBuffAttributes)
         videoItem.add(videoOutput)
+        outputItem = videoItem
         self.videoOutput = videoOutput
         maskProvider.setVideoOutout(ouput: videoOutput)
     }

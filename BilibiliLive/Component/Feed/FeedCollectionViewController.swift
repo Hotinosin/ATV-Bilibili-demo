@@ -5,6 +5,7 @@
 //  Created by yicheng on 2021/4/5.
 //
 
+import Kingfisher
 import SnapKit
 import SwiftUI
 import TVUIKit
@@ -175,9 +176,16 @@ class FeedCollectionViewController: UIViewController {
         vc.setContentScrollView(collectionView)
     }
 
-    func appendData(displayData: [any DisplayData]) {
+    func appendData(displayData: [any DisplayData], replacing: Bool = false) {
         isLoading = false
-        _displayData.append(contentsOf: displayData.map { AnyDispplayData(data: $0) }.filter({ !_displayData.contains($0) }))
+        var seen = Set(replacing ? [] : _displayData)
+        let additions = displayData.map { AnyDispplayData(data: $0) }.filter { seen.insert($0).inserted }
+        if replacing {
+            finished = false
+            _displayData = additions
+        } else if !additions.isEmpty {
+            _displayData.append(contentsOf: additions)
+        }
         if displayData.count < pageSize - 5 || displayData.count == 0 {
             finished = true
             return
@@ -409,8 +417,7 @@ extension FeedCollectionViewController: UICollectionViewDelegate {
     func indexPathForPreferredFocusedView(in collectionView: UICollectionView) -> IndexPath? {
         let indexPath = IndexPath(item: 0, section: 0)
         if let data = dataSource.itemIdentifier(for: indexPath), bgImageView.image == nil {
-            bgImageView.kf.setImage(with: data.data.pic, placeholder: nil, options: nil) { _ in
-            }
+            bgImageView.kf.setImage(with: data.data.pic, options: [.onlyLoadFirstFrame, .processor(DownsamplingImageProcessor(size: CGSize(width: 640, height: 360)))])
         }
 
         return indexPath
@@ -419,8 +426,7 @@ extension FeedCollectionViewController: UICollectionViewDelegate {
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         guard _displayData.count > 0 else { return }
         if let data = dataSource.itemIdentifier(for: indexPath), bgImageView.image == nil {
-            bgImageView.kf.setImage(with: data.data.pic, placeholder: nil, options: nil) { _ in
-            }
+            bgImageView.kf.setImage(with: data.data.pic, options: [.onlyLoadFirstFrame, .processor(DownsamplingImageProcessor(size: CGSize(width: 640, height: 360)))])
         }
         guard dataSource.itemIdentifier(for: indexPath) == _displayData.last, !isLoading, !finished else {
             return

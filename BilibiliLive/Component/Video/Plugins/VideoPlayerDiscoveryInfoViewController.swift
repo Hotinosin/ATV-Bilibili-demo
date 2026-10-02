@@ -29,6 +29,7 @@ final class VideoPlayerDiscoveryInfoViewController: UIViewController {
     }
 
     var onSelect: ((PlayInfo) -> Void)?
+    var onAppear: (() -> Void)?
 
     private let emptyText: String
     private var entries = [Entry]()
@@ -102,6 +103,11 @@ final class VideoPlayerDiscoveryInfoViewController: UIViewController {
             emptyLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -32),
         ])
         updateEmptyState()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        onAppear?()
     }
 
     func update(entries: [Entry]) {

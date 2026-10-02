@@ -40,7 +40,61 @@ enum NoCookieSession {
     static let session = Session(configuration: URLSessionConfiguration.ephemeral)
 }
 
+// All mutable state is protected by lock; cancellation runs outside the lock.
+final class RequestCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var finished = false
+    private var action: (() -> Void)?
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func install(_ action: @escaping () -> Void) {
+        lock.lock()
+        let shouldCancel = cancelled
+        if !shouldCancel && !finished { self.action = action }
+        lock.unlock()
+        if shouldCancel { action() }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let action = self.action
+        self.action = nil
+        lock.unlock()
+        action?()
+    }
+
+    func finish() {
+        lock.lock()
+        finished = true
+        action = nil
+        lock.unlock()
+    }
+}
+
 enum WebRequest {
+    private static func cancellableRequest<T>(
+        _ operation: (RequestCancellation, @escaping (Result<T, RequestError>) -> Void) -> Void
+    ) async throws -> T {
+        let cancellation = RequestCancellation()
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            let result: Result<T, RequestError> = await withCheckedContinuation { continuation in
+                operation(cancellation) { continuation.resume(returning: $0) }
+            }
+            try Task.checkCancellation()
+            return try result.get()
+        } onCancel: {
+            cancellation.cancel()
+        }
+    }
+
     enum EndPoint {
         static let related = "https://api.bilibili.com/x/web-interface/archive/related"
         static let topFeedRecommend = "https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd"
@@ -71,6 +125,7 @@ enum WebRequest {
                             parameters: Parameters = [:],
                             headers: [String: String]? = nil,
                             noCookie: Bool = false,
+                            cancellation: RequestCancellation? = nil,
                             complete: ((Result<Data, RequestError>) -> Void)? = nil)
     {
         var parameters = parameters
@@ -103,6 +158,11 @@ enum WebRequest {
         session.sessionConfiguration.timeoutIntervalForRequest = 10
 
         let completionHandler: (AFDataResponse<Data>) -> Void = { response in
+            cancellation?.finish()
+            guard cancellation?.isCancelled != true else {
+                complete?(.failure(.networkFail))
+                return
+            }
             switch response.result {
             case let .success(data):
                 complete?(.success(data))
@@ -113,20 +173,26 @@ enum WebRequest {
         }
 
         addWbiSign(method: method, url: url, parameters: parameters) { wbiSign in
+            guard cancellation?.isCancelled != true else {
+                complete?(.failure(.networkFail))
+                return
+            }
+            let request: DataRequest
             if let wbiSign {
-                session.request(wbiSign,
+                request = session.request(wbiSign,
                                 method: method,
                                 encoding: URLEncoding.default,
                                 headers: afheaders)
                     .responseData(completionHandler: completionHandler)
             } else {
-                session.request(url,
+                request = session.request(url,
                                 method: method,
                                 parameters: parameters,
                                 encoding: URLEncoding.default,
                                 headers: afheaders)
                     .responseData(completionHandler: completionHandler)
             }
+            cancellation?.install { request.cancel() }
         }
     }
 
@@ -136,9 +202,10 @@ enum WebRequest {
                             headers: [String: String]? = nil,
                             dataObj: String = "data",
                             noCookie: Bool = false,
+                            cancellation: RequestCancellation? = nil,
                             complete: ((Result<JSON, RequestError>) -> Void)? = nil)
     {
-        requestData(method: method, url: url, parameters: parameters, headers: headers, noCookie: noCookie) { response in
+        requestData(method: method, url: url, parameters: parameters, headers: headers, noCookie: noCookie, cancellation: cancellation) { response in
             switch response {
             case let .success(data):
                 let json = JSON(data)
@@ -174,9 +241,10 @@ enum WebRequest {
                                       decoder: JSONDecoder? = nil,
                                       dataObj: String = "data",
                                       noCookie: Bool = false,
+                                      cancellation: RequestCancellation? = nil,
                                       complete: ((Result<T, RequestError>) -> Void)?)
     {
-        requestJSON(method: method, url: url, parameters: parameters, headers: headers, dataObj: dataObj, noCookie: noCookie) { response in
+        requestJSON(method: method, url: url, parameters: parameters, headers: headers, dataObj: dataObj, noCookie: noCookie, cancellation: cancellation) { response in
             switch response {
             case let .success(data):
                 do {
@@ -206,9 +274,10 @@ enum WebRequest {
                                                     parameters: Parameters = [:],
                                                     headers: [String: String]? = nil,
                                                     noCookie: Bool = false,
+                                                    cancellation: RequestCancellation? = nil,
                                                     complete: ((Result<T, RequestError>) -> Void)? = nil)
     {
-        requestData(method: method, url: url, parameters: parameters, headers: headers, noCookie: noCookie) { response in
+        requestData(method: method, url: url, parameters: parameters, headers: headers, noCookie: noCookie, cancellation: cancellation) { response in
             switch response {
             case let .success(data):
                 do {
@@ -229,10 +298,8 @@ enum WebRequest {
                             parameters: Parameters = [:],
                             headers: [String: String]? = nil) async throws -> JSON
     {
-        return try await withCheckedThrowingContinuation { configure in
-            requestJSON(method: method, url: url, parameters: parameters, headers: headers) { resp in
-                configure.resume(with: resp)
-            }
+        return try await cancellableRequest { cancellation, completion in
+            requestJSON(method: method, url: url, parameters: parameters, headers: headers, cancellation: cancellation, complete: completion)
         }
     }
 
@@ -244,16 +311,8 @@ enum WebRequest {
                                       noCookie: Bool = false,
                                       dataObj: String = "data") async throws -> T
     {
-        return try await withCheckedThrowingContinuation { configure in
-            request(method: method, url: url, parameters: parameters, headers: headers, decoder: decoder, dataObj: dataObj, noCookie: noCookie) {
-                (res: Result<T, RequestError>) in
-                switch res {
-                case let .success(content):
-                    configure.resume(returning: content)
-                case let .failure(err):
-                    configure.resume(throwing: err)
-                }
-            }
+        return try await cancellableRequest { cancellation, completion in
+            request(method: method, url: url, parameters: parameters, headers: headers, decoder: decoder, dataObj: dataObj, noCookie: noCookie, cancellation: cancellation, complete: completion)
         }
     }
 
@@ -264,16 +323,8 @@ enum WebRequest {
                                                     noCookie: Bool = false,
                                                     dataObj _: String = "data") async throws -> T
     {
-        return try await withCheckedThrowingContinuation { configure in
-            requestPB(method: method, url: url, parameters: parameters, headers: headers, noCookie: noCookie) {
-                (res: Result<T, RequestError>) in
-                switch res {
-                case let .success(content):
-                    configure.resume(returning: content)
-                case let .failure(err):
-                    configure.resume(throwing: err)
-                }
-            }
+        return try await cancellableRequest { cancellation, completion in
+            requestPB(method: method, url: url, parameters: parameters, headers: headers, noCookie: noCookie, cancellation: cancellation, complete: completion)
         }
     }
 }
@@ -331,6 +382,19 @@ extension WebRequest {
 
     static func requestPlayerInfo(aid: Int, cid: Int) async throws -> PlayerInfo {
         try await request(url: EndPoint.playerInfo, parameters: ["aid": aid, "cid": cid])
+    }
+
+    struct OnlineCount: Decodable {
+        struct Visibility: Decodable {
+            let total: Bool
+        }
+        let total: String
+        let show_switch: Visibility
+    }
+
+    static func requestOnlineCount(aid: Int, cid: Int) async throws -> OnlineCount {
+        try await request(url: "https://api.bilibili.com/x/player/online/total",
+                          parameters: ["aid": aid, "cid": cid])
     }
 
     static func requestRelatedVideo(aid: Int, complete: (([VideoDetail.Info]) -> Void)? = nil) {

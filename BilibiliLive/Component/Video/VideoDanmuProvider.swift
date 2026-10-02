@@ -55,6 +55,7 @@ class VideoDanmuProvider: DanmuProviderProtocol {
 
     private var lastTime: TimeInterval = 0
     private var lastSegmentIdx: Int = 0
+    private var retainedSegmentIdx = 1
     private var upDanmuIdx: Int = 0
     private var danmuIdx: Int = 0
 
@@ -77,6 +78,7 @@ class VideoDanmuProvider: DanmuProviderProtocol {
         danmuIdx = 0
 
         let segmentIdx = getSegmentIdx(time: TimeInterval(startPos))
+        retainedSegmentIdx = segmentIdx
         segmentStatuses[segmentIdx] = true
     }
 
@@ -89,14 +91,16 @@ class VideoDanmuProvider: DanmuProviderProtocol {
 
     @MainActor
     func fetchDanmuView() async {
+        guard let requestedCid = cid else { return }
         var reply: DmWebViewReply
         do {
-            reply = try await WebRequest.requestDanmuWebView(cid: cid)
+            reply = try await WebRequest.requestDanmuWebView(cid: requestedCid)
         } catch let err {
             Logger.warn("[dm] cid:\(cid!) requestDanmuWebView error: \(err)")
             return
         }
 
+        guard !Task.isCancelled, cid == requestedCid else { return }
         var dms = reply.commandDms
             .filter { $0.command == "#UP#" }
             .map { Danmu(upDm: $0) }
@@ -108,15 +112,18 @@ class VideoDanmuProvider: DanmuProviderProtocol {
 
     @MainActor
     func fetchDanmuList(_ idx: Int) async {
+        guard let requestedCid = cid else { return }
         var reply: DmSegMobileReply
         do {
-            reply = try await WebRequest.requestDanmuList(cid: cid, segmentIdx: idx)
+            reply = try await WebRequest.requestDanmuList(cid: requestedCid, segmentIdx: idx)
         } catch let err {
+            guard cid == requestedCid else { return }
             segmentStatuses[idx] = nil // 等待下次重试
             Logger.warn("[dm] cid:\(cid!) sidx:\(idx) requestDanmuList error: \(err)")
             return
         }
 
+        guard !Task.isCancelled, cid == requestedCid, abs(idx - retainedSegmentIdx) <= 1 else { return }
         var dms = reply.elems
             .filter { $0.mode <= 5 }
 
@@ -171,8 +178,13 @@ class VideoDanmuProvider: DanmuProviderProtocol {
     func playerTimeChange(time: TimeInterval) {
         guard cid != nil, time.isFinite, time >= 0, time < Double(Int.max) else { return }
 
-        fetchMoreDanmuInBackground(time: time)
         let sidx = getSegmentIdx(time: time)
+        if retainedSegmentIdx != sidx {
+            retainedSegmentIdx = sidx
+            segmentDanmus = segmentDanmus.filter { abs($0.key - sidx) <= 1 }
+            segmentStatuses = segmentStatuses.filter { abs($0.key - sidx) <= 1 }
+        }
+        fetchMoreDanmuInBackground(time: time)
         guard let dms = segmentDanmus[sidx] else { return }
 
         let diff = time - lastTime

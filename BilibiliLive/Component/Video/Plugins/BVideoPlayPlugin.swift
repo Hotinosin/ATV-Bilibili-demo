@@ -42,6 +42,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     /// 换完 host 后的冷静期，避免连续误触发
     private let hostSwitchCooldown: TimeInterval = 30
     private let networkLogInterval: TimeInterval = 5
+    private var lastNetworkLogAt: TimeInterval?
     private var loadTask: Task<Void, Never>?
     private var loadGeneration = 0
 
@@ -143,6 +144,19 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     private func stopNetworkLogging() {
         networkLogTimer?.invalidate()
         networkLogTimer = nil
+        lastNetworkLogAt = nil
+    }
+
+    private func shouldLogNetworkStatus(now: TimeInterval, hasAnomaly: Bool) -> Bool {
+        #if DEBUG
+            return true
+        #else
+            if hasAnomaly || lastNetworkLogAt == nil || now - (lastNetworkLogAt ?? 0) >= 60 {
+                lastNetworkLogAt = now
+                return true
+            }
+            return false
+        #endif
     }
 
     private func logNetworkStatus() {
@@ -153,20 +167,20 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         // event.uri 是内部 variant playlist 的地址（我们用的是自定义 atv://dash/N scheme），
         // 解析出来的 host 恒为 "dash"，跟实际连的 CDN 无关；真实 host 记录在 playerDelegate 里。
         let host = playerDelegate?.currentSegmentHost ?? "-"
-        let observedBps = event.observedBitrate
-        let indicatedBps = event.indicatedBitrate
-        let effectiveIndicated = effectiveIndicatedBitrate(from: indicatedBps)
-        let observed = String(format: "%.1f", observedBps / 1_000_000)
-        let indicated = String(format: "%.1f", indicatedBps / 1_000_000)
-        let effective = String(format: "%.1f", effectiveIndicated / 1_000_000)
         let stalls = event.numberOfStalls
         let dropped = event.numberOfDroppedVideoFrames
         let tcs = player.timeControlStatus
-        let waiting = player.reasonForWaitingToPlay?.rawValue ?? "-"
-        let keepUp = item.isPlaybackLikelyToKeepUp
         let buffered = bufferedSeconds(of: item)
         let stallDelta = stalls - lastStalls
-        Logger.info("playback host \(host) observed \(observed)Mbps indicated \(indicated)Mbps effective \(effective)Mbps stalls \(stalls)(+\(stallDelta)) dropped \(dropped)(+\(dropped - lastDroppedFrames)) serverChanges \(event.numberOfServerAddressChanges) tcs \(tcs.rawValue) wait \(waiting) keepUp \(keepUp) buffered \(String(format: "%.1f", buffered))s")
+        let hasAnomaly = stallDelta > 0 || dropped > lastDroppedFrames || tcs == .waitingToPlayAtSpecifiedRate
+        if shouldLogNetworkStatus(now: ProcessInfo.processInfo.systemUptime, hasAnomaly: hasAnomaly) {
+            let observed = String(format: "%.1f", event.observedBitrate / 1_000_000)
+            let indicated = String(format: "%.1f", event.indicatedBitrate / 1_000_000)
+            let effective = String(format: "%.1f", effectiveIndicatedBitrate(from: event.indicatedBitrate) / 1_000_000)
+            let waiting = player.reasonForWaitingToPlay?.rawValue ?? "-"
+            let keepUp = item.isPlaybackLikelyToKeepUp
+            Logger.info("playback host \(host) observed \(observed)Mbps indicated \(indicated)Mbps effective \(effective)Mbps stalls \(stalls)(+\(stallDelta)) dropped \(dropped)(+\(dropped - lastDroppedFrames)) serverChanges \(event.numberOfServerAddressChanges) tcs \(tcs.rawValue) wait \(waiting) keepUp \(keepUp) buffered \(String(format: "%.1f", buffered))s")
+        }
         lastStalls = stalls
         lastDroppedFrames = dropped
 

@@ -60,8 +60,12 @@ actor PlayContextCache {
     private var entries = [PlayContextEntryKey: PlayContextSnapshot]()
     private var inFlightTasks = [PlayContextEntryKey: InFlightEntry]()
     private var accessOrder = [PlayContextEntryKey]()
+    private var isPreloading = false
 
     func preload(playInfo: PlayInfo, mode: PlayContextMode) async {
+        guard !Task.isCancelled, !isPreloading else { return }
+        isPreloading = true
+        defer { isPreloading = false }
         _ = try? await context(for: playInfo, mode: mode)
     }
 

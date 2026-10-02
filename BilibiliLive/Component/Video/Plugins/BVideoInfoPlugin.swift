@@ -74,9 +74,18 @@ class BVideoInfoPlugin: NSObject, CommonPlayerPlugin {
 
     private func updatePlayerCharpter(viewPoints: [PlayerInfo.ViewPoint], player: AVPlayer) async {
         guard let playerItem = player.currentItem else { return }
-        _ = await withTaskGroup(of: Void.self) { group in
+        await withTaskGroup(of: Void.self) { group in
+            var pending = 0
             for viewPoint in viewPoints {
+                guard !Task.isCancelled else { break }
+                if pending == 3 {
+                    await group.next()
+                    pending -= 1
+                }
+                guard !Task.isCancelled else { break }
+                pending += 1
                 group.addTask {
+                    guard !Task.isCancelled, viewPoint.imageData == nil else { return }
                     if let pic = viewPoint.imgUrl?.addSchemeIfNeed(),
                        let result = try? await KingfisherManager.shared.retrieveImage(
                            with: Kingfisher.ImageResource(downloadURL: pic),
@@ -85,13 +94,13 @@ class BVideoInfoPlugin: NSObject, CommonPlayerPlugin {
                                .processor(DownsamplingImageProcessor(size: CGSize(width: 320, height: 180))),
                            ]
                        ),
-                       let data = result.image.pngData()
+                       !Task.isCancelled,
+                       let data = autoreleasepool(invoking: { result.image.pngData() })
                     {
                         viewPoint.imageData = data
                     }
                 }
             }
-            return group
         }
 
         let metas = viewPoints.compactMap { convertTimedMetadataGroup(viewPoint: $0) }
@@ -122,19 +131,82 @@ class BVideoInfoPlugin: NSObject, CommonPlayerPlugin {
     }
 }
 
+final class VideoOnlineCountPlugin: NSObject, CommonPlayerPlugin {
+    private let aid: Int
+    private let cid: Int
+    private let label = UILabel()
+    private var refreshTask: Task<Void, Never>?
+
+    init(aid: Int, cid: Int) {
+        self.aid = aid
+        self.cid = cid
+        super.init()
+    }
+
+    func addViewToPlayerOverlay(container: UIView) {
+        label.font = .systemFont(ofSize: 20)
+        label.textColor = .white.withAlphaComponent(0.85)
+        label.layer.shadowColor = UIColor.black.cgColor
+        label.layer.shadowOpacity = 0.8
+        label.layer.shadowRadius = 3
+        label.layer.shadowOffset = CGSize(width: 0, height: 1)
+        label.isUserInteractionEnabled = false
+        container.addSubview(label)
+        label.snp.makeConstraints { make in
+            make.leading.equalToSuperview().offset(20)
+            make.bottom.equalToSuperview().offset(-20)
+        }
+    }
+
+    func playerWillStart(player: AVPlayer) {
+        guard refreshTask == nil, aid > 0, cid > 0 else { return }
+        let aid = aid
+        let cid = cid
+        refreshTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do {
+                    let response = try await WebRequest.requestOnlineCount(aid: aid, cid: cid)
+                    guard !Task.isCancelled else { return }
+                    self?.label.text = response.show_switch.total && !response.total.isEmpty
+                        ? "\(response.total) 人同时在看" : nil
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self?.label.text = nil
+                }
+                do {
+                    try await Task.sleep(nanoseconds: 30_000_000_000)
+                } catch { return }
+            }
+        }
+    }
+
+    func playerWillCleanUp(playerVC: AVPlayerViewController) {
+        refreshTask?.cancel()
+        refreshTask = nil
+        label.removeFromSuperview()
+    }
+
+    deinit { refreshTask?.cancel() }
+}
+
 extension KingfisherManager {
     func retrieveImage(with resource: Resource,
                        options: KingfisherOptionsInfo? = nil) async throws -> RetrieveImageResult
     {
-        try await withCheckedThrowingContinuation { conf in
-            retrieveImage(with: resource, options: options) { result in
-                switch result {
-                case let .success(result):
-                    conf.resume(returning: result)
-                case let .failure(err):
-                    conf.resume(throwing: err)
+        let cancellation = RequestCancellation()
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            let result: Result<RetrieveImageResult, KingfisherError> = await withCheckedContinuation { continuation in
+                let task = retrieveImage(with: resource, options: options) { result in
+                    cancellation.finish()
+                    continuation.resume(returning: result)
                 }
+                cancellation.install { task?.cancel() }
             }
+            try Task.checkCancellation()
+            return try result.get()
+        } onCancel: {
+            cancellation.cancel()
         }
     }
 }

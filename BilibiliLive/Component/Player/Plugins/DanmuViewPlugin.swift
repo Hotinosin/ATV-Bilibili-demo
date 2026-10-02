@@ -32,6 +32,12 @@ class DanmuViewPlugin: NSObject {
             .sink {
                 [weak self] in
                 self?.danMuView.isHidden = !$0
+                if !$0 {
+                    self?.danMuView.pause()
+                    self?.danMuView.clean()
+                } else if self?.currentPlayer?.rate ?? 0 > 0 {
+                    self?.danMuView.play()
+                }
             }.store(in: &cancellable)
     }
 
@@ -113,7 +119,7 @@ extension DanmuViewPlugin: CommonPlayerPlugin {
     }
 
     func playerDidStart(player: AVPlayer) {
-        danMuView.play()
+        if Defaults.shared.showDanmu { danMuView.play() }
     }
 
     func playerDidPause(player: AVPlayer) {
@@ -134,7 +140,13 @@ extension DanmuViewPlugin: CommonPlayerPlugin {
         let danmuAILevelMenu = UIMenu(title: "弹幕屏蔽等级", options: [.displayInline, .singleSelection], children: [Int32](1...10).map { level in
             UIAction(title: "\(level)", state: level == Settings.danmuAILevel ? .on : .off) { _ in Settings.danmuAILevel = level }
         })
-        let danmuSettingMenu = UIMenu(title: "弹幕设置", image: UIImage(systemName: "keyboard.badge.ellipsis"), children: [danmuDurationMenu, danmuAILevelMenu])
+        let danmuAreaMenu = UIMenu(title: "弹幕显示范围", options: [.singleSelection], children: DanmuArea.allCases.map { area in
+            UIAction(title: area.title, state: area == Settings.danmuArea ? .on : .off) { [weak self] _ in
+                Settings.danmuArea = area
+                self?.danMuView.displayArea = area.percent
+            }
+        })
+        let danmuSettingMenu = UIMenu(title: "弹幕设置", image: UIImage(systemName: "keyboard.badge.ellipsis"), children: [danmuAreaMenu, danmuDurationMenu, danmuAILevelMenu])
 
         return [danmuAction, danmuSettingMenu]
     }

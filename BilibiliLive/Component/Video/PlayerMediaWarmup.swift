@@ -74,12 +74,16 @@ actor PlayerMediaWarmupManager {
     private var inFlight = [String: InFlightEntry]()
     private var accessOrder = [String]()
     private var cancellationGeneration = 0
+    private var isPreloading = false
 
     init(playContextCache: PlayContextCache) {
         self.playContextCache = playContextCache
     }
 
     func preload(playInfo: PlayInfo) async {
+        guard !Task.isCancelled, !isPreloading else { return }
+        isPreloading = true
+        defer { isPreloading = false }
         _ = try? await preparedMedia(for: playInfo)
     }
 

@@ -92,7 +92,7 @@ class SpeedChangerPlugin: NSObject, CommonPlayerPlugin {
     }
 }
 
-struct PlaySpeed: Codable {
+struct PlaySpeed: Codable, Sendable {
     var name: String
     var value: Float
 }

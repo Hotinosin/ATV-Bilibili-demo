@@ -8,8 +8,9 @@
 import Combine
 import Foundation
 import SwiftUI
+import Synchronization
 
-enum FeedDisplayStyle: Codable, CaseIterable {
+enum FeedDisplayStyle: Codable, CaseIterable, Sendable {
     case big
     case large
     case normal
@@ -20,6 +21,7 @@ enum FeedDisplayStyle: Codable, CaseIterable {
     }
 }
 
+@MainActor
 class Defaults {
     static let shared = Defaults()
     private init() {}
@@ -28,110 +30,290 @@ class Defaults {
 }
 
 enum Settings {
-    @UserDefaultCodable("Settings.displayStyle", defaultValue: .normal)
-    static var displayStyle: FeedDisplayStyle
+    // ponytail: one lock for settings; split only if measured contention warrants it.
+    private static let storage = Mutex(Storage())
 
-    @UserDefault("Settings.direatlyEnterVideo", defaultValue: false)
-    static var direatlyEnterVideo: Bool
+    private struct Storage {
+        @UserDefaultCodable("Settings.displayStyle", defaultValue: .normal)
+        var displayStyle: FeedDisplayStyle
 
-    @UserDefaultCodable("Settings.mediaQuality", defaultValue: .quality_1080p)
-    static var mediaQuality: MediaQualityEnum
+        @UserDefault("Settings.direatlyEnterVideo", defaultValue: false)
+        var direatlyEnterVideo: Bool
 
-    @UserDefaultCodable("Settings.mediaPlayerSpeed", defaultValue: PlaySpeed.default)
-    static var mediaPlayerSpeed: PlaySpeed
+        @UserDefaultCodable("Settings.mediaQuality", defaultValue: .quality_1080p)
+        var mediaQuality: MediaQualityEnum
 
-    @UserDefaultCodable("Settings.danmuArea", defaultValue: .style_75)
-    static var danmuArea: DanmuArea
+        @UserDefaultCodable("Settings.mediaPlayerSpeed", defaultValue: PlaySpeed.default)
+        var mediaPlayerSpeed: PlaySpeed
 
-    @UserDefaultCodable("Settings.danmuSize", defaultValue: .size_36)
-    static var danmuSize: DanmuSize
+        @UserDefaultCodable("Settings.danmuArea", defaultValue: .style_75)
+        var danmuArea: DanmuArea
 
-    @UserDefaultCodable("Settings.danmuAILevel", defaultValue: 1)
-    static var danmuAILevel: Int32
+        @UserDefaultCodable("Settings.danmuSize", defaultValue: .size_36)
+        var danmuSize: DanmuSize
 
-    @UserDefaultCodable("Settings.danmuDuration", defaultValue: 8)
-    static var danmuDuration: Double
+        @UserDefaultCodable("Settings.danmuAILevel", defaultValue: 1)
+        var danmuAILevel: Int32
 
-    @UserDefault("Settings.losslessAudio", defaultValue: false)
-    static var losslessAudio: Bool
+        @UserDefaultCodable("Settings.danmuDuration", defaultValue: 8)
+        var danmuDuration: Double
 
-    @UserDefault("Settings.preferAvc", defaultValue: false)
-    static var preferAvc: Bool
+        @UserDefault("Settings.losslessAudio", defaultValue: false)
+        var losslessAudio: Bool
 
-    @UserDefault("Settings.danmuMask", defaultValue: true)
-    static var danmuMask: Bool
+        @UserDefault("Settings.preferAvc", defaultValue: false)
+        var preferAvc: Bool
 
-    @UserDefault("Settings.vnMask", defaultValue: false)
-    static var vnMask: Bool
+        @UserDefault("Settings.danmuMask", defaultValue: true)
+        var danmuMask: Bool
 
-    @UserDefault("Settings.loadHighestVideoOnly", defaultValue: false)
-    static var loadHighestVideoOnly: Bool
+        @UserDefault("Settings.vnMask", defaultValue: false)
+        var vnMask: Bool
 
-    @UserDefault("Settings.contentMatch", defaultValue: true)
-    static var contentMatch: Bool
+        @UserDefault("Settings.loadHighestVideoOnly", defaultValue: false)
+        var loadHighestVideoOnly: Bool
 
-    @UserDefault("Settings.contentMatchOnlyInHDR", defaultValue: true)
-    static var contentMatchOnlyInHDR: Bool
+        @UserDefault("Settings.contentMatch", defaultValue: true)
+        var contentMatch: Bool
 
-    @UserDefault("Settings.continuePlay", defaultValue: true)
-    static var continuePlay: Bool
+        @UserDefault("Settings.contentMatchOnlyInHDR", defaultValue: true)
+        var contentMatchOnlyInHDR: Bool
 
-    @UserDefault("DLNA.uuid", defaultValue: "")
-    static var uuid: String
+        @UserDefault("Settings.continuePlay", defaultValue: true)
+        var continuePlay: Bool
 
-    @UserDefault("DLNA.enable", defaultValue: true)
-    static var enableDLNA: Bool
+        @UserDefault("DLNA.uuid", defaultValue: "")
+        var uuid: String
 
-    @UserDefault("Settings.continouslyPlay", defaultValue: true)
-    static var continouslyPlay: Bool
+        @UserDefault("DLNA.enable", defaultValue: true)
+        var enableDLNA: Bool
 
-    @UserDefault("Settings.loopPlay", defaultValue: false)
-    static var loopPlay: Bool
+        @UserDefault("Settings.continouslyPlay", defaultValue: true)
+        var continouslyPlay: Bool
 
-    @UserDefault("Settings.play.autoSkip", defaultValue: true)
-    static var autoSkip: Bool
+        @UserDefault("Settings.loopPlay", defaultValue: false)
+        var loopPlay: Bool
 
-    @UserDefault("Settings.showRelatedVideoInCurrentVC", defaultValue: true)
-    static var showRelatedVideoInCurrentVC: Bool
+        @UserDefault("Settings.play.autoSkip", defaultValue: true)
+        var autoSkip: Bool
 
-    @UserDefault("Settings.requestHotWithoutCookie", defaultValue: false)
-    static var requestHotWithoutCookie: Bool
+        @UserDefault("Settings.showRelatedVideoInCurrentVC", defaultValue: true)
+        var showRelatedVideoInCurrentVC: Bool
 
-    @UserDefault("Settings.arealimit.unlock", defaultValue: false)
-    static var areaLimitUnlock: Bool
+        @UserDefault("Settings.requestHotWithoutCookie", defaultValue: false)
+        var requestHotWithoutCookie: Bool
 
-    @UserDefault("Settings.arealimit.customServer", defaultValue: "")
-    static var areaLimitCustomServer: String
+        @UserDefault("Settings.arealimit.unlock", defaultValue: false)
+        var areaLimitUnlock: Bool
 
-    @UserDefault("Settings.ui.sideMenuAutoSelectChange", defaultValue: false)
-    static var sideMenuAutoSelectChange: Bool
+        @UserDefault("Settings.arealimit.customServer", defaultValue: "")
+        var areaLimitCustomServer: String
 
-    @UserDefault("Settings.showCover", defaultValue: false)
-    static var showCover: Bool
+        @UserDefault("Settings.ui.sideMenuAutoSelectChange", defaultValue: false)
+        var sideMenuAutoSelectChange: Bool
 
-    @UserDefaultCodable("Settings.featuredDurationLimit", defaultValue: .minutes10)
-    static var featuredDurationLimit: FeaturedDurationLimit
+        @UserDefault("Settings.showCover", defaultValue: false)
+        var showCover: Bool
 
-    @UserDefaultCodable("Settings.SponsorBlockType", defaultValue: SponsorBlockType.none)
-    static var enableSponsorBlock: SponsorBlockType
+        @UserDefaultCodable("Settings.featuredDurationLimit", defaultValue: .minutes10)
+        var featuredDurationLimit: FeaturedDurationLimit
 
-    @UserDefault("Settings.danmuFilter", defaultValue: false)
-    static var enableDanmuFilter: Bool
+        @UserDefaultCodable("Settings.SponsorBlockType", defaultValue: SponsorBlockType.none)
+        var enableSponsorBlock: SponsorBlockType
 
-    @UserDefault("Settings.danmuRemoveDup", defaultValue: false)
-    static var enableDanmuRemoveDup: Bool
+        @UserDefault("Settings.danmuFilter", defaultValue: false)
+        var enableDanmuFilter: Bool
 
-    @UserDefaultCodable("Settings.danmuAlpha", defaultValue: .alpha_10)
-    static var danmuAlpha: DanmuAlpha
+        @UserDefault("Settings.danmuRemoveDup", defaultValue: false)
+        var enableDanmuRemoveDup: Bool
 
-    @UserDefaultCodable("Settings.danmuStrokeWidth", defaultValue: .width_20)
-    static var danmuStrokeWidth: DanmuStrokeWidth
+        @UserDefaultCodable("Settings.danmuAlpha", defaultValue: .alpha_10)
+        var danmuAlpha: DanmuAlpha
 
-    @UserDefaultCodable("Settings.danmuStrokeAlpha", defaultValue: .alpha_08)
-    static var danmuStrokeAlpha: DanmuStrokeAlpha
+        @UserDefaultCodable("Settings.danmuStrokeWidth", defaultValue: .width_20)
+        var danmuStrokeWidth: DanmuStrokeWidth
 
-    @UserDefaultCodable("Search.histories", defaultValue: [])
-    static var searchHistories: [String]
+        @UserDefaultCodable("Settings.danmuStrokeAlpha", defaultValue: .alpha_08)
+        var danmuStrokeAlpha: DanmuStrokeAlpha
+
+        @UserDefaultCodable("Search.histories", defaultValue: [])
+        var searchHistories: [String]
+    }
+
+    static var displayStyle: FeedDisplayStyle {
+        get { storage.withLock { $0.displayStyle } }
+        set { storage.withLock { $0.displayStyle = newValue } }
+    }
+
+    static var direatlyEnterVideo: Bool {
+        get { storage.withLock { $0.direatlyEnterVideo } }
+        set { storage.withLock { $0.direatlyEnterVideo = newValue } }
+    }
+
+    static var mediaQuality: MediaQualityEnum {
+        get { storage.withLock { $0.mediaQuality } }
+        set { storage.withLock { $0.mediaQuality = newValue } }
+    }
+
+    static var mediaPlayerSpeed: PlaySpeed {
+        get { storage.withLock { $0.mediaPlayerSpeed } }
+        set { storage.withLock { $0.mediaPlayerSpeed = newValue } }
+    }
+
+    static var danmuArea: DanmuArea {
+        get { storage.withLock { $0.danmuArea } }
+        set { storage.withLock { $0.danmuArea = newValue } }
+    }
+
+    static var danmuSize: DanmuSize {
+        get { storage.withLock { $0.danmuSize } }
+        set { storage.withLock { $0.danmuSize = newValue } }
+    }
+
+    static var danmuAILevel: Int32 {
+        get { storage.withLock { $0.danmuAILevel } }
+        set { storage.withLock { $0.danmuAILevel = newValue } }
+    }
+
+    static var danmuDuration: Double {
+        get { storage.withLock { $0.danmuDuration } }
+        set { storage.withLock { $0.danmuDuration = newValue } }
+    }
+
+    static var losslessAudio: Bool {
+        get { storage.withLock { $0.losslessAudio } }
+        set { storage.withLock { $0.losslessAudio = newValue } }
+    }
+
+    static var preferAvc: Bool {
+        get { storage.withLock { $0.preferAvc } }
+        set { storage.withLock { $0.preferAvc = newValue } }
+    }
+
+    static var danmuMask: Bool {
+        get { storage.withLock { $0.danmuMask } }
+        set { storage.withLock { $0.danmuMask = newValue } }
+    }
+
+    static var vnMask: Bool {
+        get { storage.withLock { $0.vnMask } }
+        set { storage.withLock { $0.vnMask = newValue } }
+    }
+
+    static var loadHighestVideoOnly: Bool {
+        get { storage.withLock { $0.loadHighestVideoOnly } }
+        set { storage.withLock { $0.loadHighestVideoOnly = newValue } }
+    }
+
+    static var contentMatch: Bool {
+        get { storage.withLock { $0.contentMatch } }
+        set { storage.withLock { $0.contentMatch = newValue } }
+    }
+
+    static var contentMatchOnlyInHDR: Bool {
+        get { storage.withLock { $0.contentMatchOnlyInHDR } }
+        set { storage.withLock { $0.contentMatchOnlyInHDR = newValue } }
+    }
+
+    static var continuePlay: Bool {
+        get { storage.withLock { $0.continuePlay } }
+        set { storage.withLock { $0.continuePlay = newValue } }
+    }
+
+    static var uuid: String {
+        get { storage.withLock { $0.uuid } }
+        set { storage.withLock { $0.uuid = newValue } }
+    }
+
+    static var enableDLNA: Bool {
+        get { storage.withLock { $0.enableDLNA } }
+        set { storage.withLock { $0.enableDLNA = newValue } }
+    }
+
+    static var continouslyPlay: Bool {
+        get { storage.withLock { $0.continouslyPlay } }
+        set { storage.withLock { $0.continouslyPlay = newValue } }
+    }
+
+    static var loopPlay: Bool {
+        get { storage.withLock { $0.loopPlay } }
+        set { storage.withLock { $0.loopPlay = newValue } }
+    }
+
+    static var autoSkip: Bool {
+        get { storage.withLock { $0.autoSkip } }
+        set { storage.withLock { $0.autoSkip = newValue } }
+    }
+
+    static var showRelatedVideoInCurrentVC: Bool {
+        get { storage.withLock { $0.showRelatedVideoInCurrentVC } }
+        set { storage.withLock { $0.showRelatedVideoInCurrentVC = newValue } }
+    }
+
+    static var requestHotWithoutCookie: Bool {
+        get { storage.withLock { $0.requestHotWithoutCookie } }
+        set { storage.withLock { $0.requestHotWithoutCookie = newValue } }
+    }
+
+    static var areaLimitUnlock: Bool {
+        get { storage.withLock { $0.areaLimitUnlock } }
+        set { storage.withLock { $0.areaLimitUnlock = newValue } }
+    }
+
+    static var areaLimitCustomServer: String {
+        get { storage.withLock { $0.areaLimitCustomServer } }
+        set { storage.withLock { $0.areaLimitCustomServer = newValue } }
+    }
+
+    static var sideMenuAutoSelectChange: Bool {
+        get { storage.withLock { $0.sideMenuAutoSelectChange } }
+        set { storage.withLock { $0.sideMenuAutoSelectChange = newValue } }
+    }
+
+    static var showCover: Bool {
+        get { storage.withLock { $0.showCover } }
+        set { storage.withLock { $0.showCover = newValue } }
+    }
+
+    static var featuredDurationLimit: FeaturedDurationLimit {
+        get { storage.withLock { $0.featuredDurationLimit } }
+        set { storage.withLock { $0.featuredDurationLimit = newValue } }
+    }
+
+    static var enableSponsorBlock: SponsorBlockType {
+        get { storage.withLock { $0.enableSponsorBlock } }
+        set { storage.withLock { $0.enableSponsorBlock = newValue } }
+    }
+
+    static var enableDanmuFilter: Bool {
+        get { storage.withLock { $0.enableDanmuFilter } }
+        set { storage.withLock { $0.enableDanmuFilter = newValue } }
+    }
+
+    static var enableDanmuRemoveDup: Bool {
+        get { storage.withLock { $0.enableDanmuRemoveDup } }
+        set { storage.withLock { $0.enableDanmuRemoveDup = newValue } }
+    }
+
+    static var danmuAlpha: DanmuAlpha {
+        get { storage.withLock { $0.danmuAlpha } }
+        set { storage.withLock { $0.danmuAlpha = newValue } }
+    }
+
+    static var danmuStrokeWidth: DanmuStrokeWidth {
+        get { storage.withLock { $0.danmuStrokeWidth } }
+        set { storage.withLock { $0.danmuStrokeWidth = newValue } }
+    }
+
+    static var danmuStrokeAlpha: DanmuStrokeAlpha {
+        get { storage.withLock { $0.danmuStrokeAlpha } }
+        set { storage.withLock { $0.danmuStrokeAlpha = newValue } }
+    }
+
+    static var searchHistories: [String] {
+        get { storage.withLock { $0.searchHistories } }
+        set { storage.withLock { $0.searchHistories = newValue } }
+    }
 }
 
 extension Settings {
@@ -140,20 +322,20 @@ extension Settings {
             return
         }
 
-        var histories = Settings.searchHistories
-        if histories.first == query {
-            return
-        }
+        storage.withLock { settings in
+            var histories = settings.searchHistories
+            if histories.first == query { return }
 
-        if let i = histories.firstIndex(of: query) {
-            histories.remove(at: i)
-        }
+            if let i = histories.firstIndex(of: query) {
+                histories.remove(at: i)
+            }
 
-        histories.insert(query, at: 0)
-        if histories.count > limitSize {
-            histories.removeLast()
+            histories.insert(query, at: 0)
+            if histories.count > limitSize {
+                histories.removeLast()
+            }
+            settings.searchHistories = histories
         }
-        Settings.searchHistories = histories
     }
 
     static func clearHistory() {
@@ -166,7 +348,7 @@ struct MediaQuality {
     var fnval: Int
 }
 
-enum SponsorBlockType: String, Codable, CaseIterable {
+enum SponsorBlockType: String, Codable, CaseIterable, Sendable {
     case none
     case jump
     case tip
@@ -183,14 +365,14 @@ enum SponsorBlockType: String, Codable, CaseIterable {
     }
 }
 
-enum DanmuArea: Codable, CaseIterable {
+enum DanmuArea: Codable, CaseIterable, Sendable {
     case style_75
     case style_50
     case style_25
     case style_0
 }
 
-enum DanmuSize: String, Codable, CaseIterable {
+enum DanmuSize: String, Codable, CaseIterable, Sendable {
     case size_25
     case size_31
     case size_36
@@ -220,7 +402,7 @@ enum DanmuSize: String, Codable, CaseIterable {
     }
 }
 
-enum DanmuAlpha: Double, Codable, CaseIterable {
+enum DanmuAlpha: Double, Codable, CaseIterable, Sendable {
     case alpha_03 = 0.3
     case alpha_04 = 0.4
     case alpha_05 = 0.5
@@ -235,7 +417,7 @@ enum DanmuAlpha: Double, Codable, CaseIterable {
     }
 }
 
-enum DanmuStrokeWidth: Double, Codable, CaseIterable {
+enum DanmuStrokeWidth: Double, Codable, CaseIterable, Sendable {
     case width_0 = 0.0
     case width_05 = 0.5
     case width_10 = 1.0
@@ -247,7 +429,7 @@ enum DanmuStrokeWidth: Double, Codable, CaseIterable {
     }
 }
 
-enum DanmuStrokeAlpha: Double, Codable, CaseIterable {
+enum DanmuStrokeAlpha: Double, Codable, CaseIterable, Sendable {
     case alpha_00 = 0.0
     case alpha_01 = 0.1
     case alpha_02 = 0.2
@@ -293,7 +475,7 @@ extension DanmuArea {
     }
 }
 
-enum FeaturedDurationLimit: Codable, CaseIterable, Equatable {
+enum FeaturedDurationLimit: Codable, CaseIterable, Equatable, Sendable {
     case minutes3
     case minutes5
     case minutes10
@@ -333,7 +515,7 @@ extension FeaturedDurationLimit {
     }
 }
 
-enum MediaQualityEnum: Codable, CaseIterable {
+enum MediaQualityEnum: Codable, CaseIterable, Sendable {
     case quality_1080p
     case quality_2160p
     case quality_hdr_dolby

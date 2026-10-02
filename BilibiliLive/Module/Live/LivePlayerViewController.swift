@@ -15,7 +15,7 @@ class LivePlayerViewController: CommonPlayerViewController {
     var room: LiveRoom?
 
     private var viewModel: LivePlayerViewModel?
-    deinit {
+    isolated deinit {
         Logger.debug("deinit live player")
     }
 

@@ -7,6 +7,7 @@
 
 import AVKit
 import Kingfisher
+import Synchronization
 
 class BVideoInfoPlugin: NSObject, CommonPlayerPlugin {
     let title: String?
@@ -201,7 +202,8 @@ extension KingfisherManager {
                     cancellation.finish()
                     continuation.resume(returning: result)
                 }
-                cancellation.install { task?.cancel() }
+                let download = Mutex(task)
+                cancellation.install { download.withLock { $0?.cancel() } }
             }
             try Task.checkCancellation()
             return try result.get()

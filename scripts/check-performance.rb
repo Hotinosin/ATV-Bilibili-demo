@@ -64,7 +64,7 @@ swift = <<~SWIFT
   }
   print("PASS: cancellation before/after installation, repeated cancellation and 1000 races")
 SWIFT
-output, status = Open3.capture2e('swift', '-module-cache-path', '/tmp/atv-performance-check-cache', '-', stdin_data: swift)
+output, status = Open3.capture2e('swift', '-swift-version', '6', '-module-cache-path', '/tmp/atv-performance-check-cache', '-', stdin_data: swift)
 puts output
 abort 'FAIL: cancellation regression' unless status.success?
 

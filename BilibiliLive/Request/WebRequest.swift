@@ -9,6 +9,7 @@ import Alamofire
 import Foundation
 import SwiftProtobuf
 import SwiftyJSON
+import Synchronization
 
 enum RequestError: Error {
     case networkFail
@@ -20,7 +21,7 @@ enum ValidationError: Error {
     case argumentInvalid(message: String)
 }
 
-struct PlayURLRequestOptions: Hashable {
+struct PlayURLRequestOptions: Hashable, Sendable {
     let qn: Int
     let fnval: Int
     let enableFourK: Bool
@@ -40,41 +41,43 @@ enum NoCookieSession {
     static let session = Session(configuration: URLSessionConfiguration.ephemeral)
 }
 
-// All mutable state is protected by lock; cancellation runs outside the lock.
-final class RequestCancellation: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
-    private var finished = false
-    private var action: (() -> Void)?
+final class RequestCancellation: Sendable {
+    private struct State {
+        var cancelled = false
+        var finished = false
+        var action: (@Sendable () -> Void)?
+    }
+    private let state = Mutex(State())
 
     var isCancelled: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return cancelled
+        state.withLock { $0.cancelled }
     }
 
-    func install(_ action: @escaping () -> Void) {
-        lock.lock()
-        let shouldCancel = cancelled
-        if !shouldCancel && !finished { self.action = action }
-        lock.unlock()
-        if shouldCancel { action() }
+    func install(_ action: @escaping @Sendable () -> Void) {
+        let immediateAction: (@Sendable () -> Void)? = state.withLock {
+            if $0.cancelled { return action }
+            if !$0.finished { $0.action = action }
+            return nil
+        }
+        immediateAction?()
     }
 
     func cancel() {
-        lock.lock()
-        cancelled = true
-        let action = self.action
-        self.action = nil
-        lock.unlock()
+        // Invoke outside the lock: cancellation can synchronously complete a request.
+        let action = state.withLock {
+            $0.cancelled = true
+            let action = $0.action
+            $0.action = nil
+            return action
+        }
         action?()
     }
 
     func finish() {
-        lock.lock()
-        finished = true
-        action = nil
-        lock.unlock()
+        state.withLock {
+            $0.finished = true
+            $0.action = nil
+        }
     }
 }
 

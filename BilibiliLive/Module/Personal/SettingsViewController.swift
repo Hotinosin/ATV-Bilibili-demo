@@ -15,7 +15,7 @@ class SettingsViewController: UIViewController, UICollectionViewDelegate {
     private let settingsViewport = UIView()
     private let fadeMask = CAGradientLayer()
 
-    class SectionModel: Hashable, Equatable {
+    final class SectionModel: Hashable, Sendable {
         let title: String
         let items: [CellModel]
 
@@ -34,7 +34,8 @@ class SettingsViewController: UIViewController, UICollectionViewDelegate {
         }
     }
 
-    class CellModel: Hashable, Equatable {
+    @MainActor
+    final class CellModel: Hashable {
         let title: String
         let desp: () -> String
         var isToggle = false
@@ -42,11 +43,11 @@ class SettingsViewController: UIViewController, UICollectionViewDelegate {
 
         var updateAction: (() -> Void)?
 
-        func hash(into hasher: inout Hasher) {
+        nonisolated func hash(into hasher: inout Hasher) {
             hasher.combine(title)
         }
 
-        static func == (lhs: CellModel, rhs: CellModel) -> Bool {
+        nonisolated static func == (lhs: CellModel, rhs: CellModel) -> Bool {
             lhs.title == rhs.title
         }
 

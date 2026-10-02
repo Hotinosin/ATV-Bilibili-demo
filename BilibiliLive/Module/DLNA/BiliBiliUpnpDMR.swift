@@ -252,7 +252,7 @@ class BiliBiliUpnpDMR: NSObject {
         return formatter.string(from: Date())
     }
 
-    func handleEvent(frame: NVASession.NVAFrame, session: NVASession) {
+    @MainActor func handleEvent(frame: NVASession.NVAFrame, session: NVASession) {
         let topMost = UIViewController.topMostViewController()
         switch frame.action {
         case "GetVolume":

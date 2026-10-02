@@ -26,7 +26,7 @@ class CommonPlayerViewController: UIViewController {
     var showsPlaybackControls = true
     var allowsPictureInPicturePlayback = true
 
-    deinit {
+    isolated deinit {
         cleanUpPlayerOnExit(force: true)
     }
 
@@ -41,11 +41,14 @@ class CommonPlayerViewController: UIViewController {
         playerVC.delegate = self
 
         let playerObservation = playerVC.observe(\.player, options: [.old, .new]) { [weak self] vc, obs in
-            Logger.debug("player changed: \(String(describing: obs.oldValue)) -> \(String(describing: obs.newValue))")
-            if let oldPlayer = obs.oldValue, let oldPlayer {
-                self?.activePlugins.forEach { $0.playerDidCleanUp(player: oldPlayer) }
+            // KVO is synchronous with this main-actor UI property's mutation.
+            MainActor.assumeIsolated {
+                Logger.debug("player changed: \(String(describing: obs.oldValue)) -> \(String(describing: obs.newValue))")
+                if let oldPlayer = obs.oldValue, let oldPlayer {
+                    self?.activePlugins.forEach { $0.playerDidCleanUp(player: oldPlayer) }
+                }
+                self?.playerDidChange(player: vc.player)
             }
-            self?.playerDidChange(player: vc.player)
         }
         observations.insert(playerObservation)
         activePlugins.forEach { $0.playerDidLoad(playerVC: playerVC) }
@@ -227,23 +230,27 @@ extension CommonPlayerViewController {
             NotificationCenter.default.removeObserver(playToEndObserver)
         }
         playToEndObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: playerItem, queue: .main) { [weak self] note in
-            guard let self, let player = playerVC.player else { return }
-            isEnd = true
-            activePlugins.forEach { $0.playerDidEnd(player: player) }
-            playerDidEnd(player: player)
+            MainActor.assumeIsolated {
+                guard let self, let player = self.playerVC.player else { return }
+                self.isEnd = true
+                self.activePlugins.forEach { $0.playerDidEnd(player: player) }
+                self.playerDidEnd(player: player)
+            }
         }
         if let playbackStalledObserver {
             NotificationCenter.default.removeObserver(playbackStalledObserver)
         }
         playbackStalledObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemPlaybackStalled, object: playerItem, queue: .main) { [weak self] _ in
-            guard let self, let player = playerVC.player else { return }
-            activePlugins.forEach { $0.playerDidStall(player: player) }
-            playerDidStall(player: player)
+            MainActor.assumeIsolated {
+                guard let self, let player = self.playerVC.player else { return }
+                self.activePlugins.forEach { $0.playerDidStall(player: player) }
+                self.playerDidStall(player: player)
+            }
         }
     }
 }
 
-extension CommonPlayerViewController: AVPlayerViewControllerDelegate {
+extension CommonPlayerViewController: @MainActor AVPlayerViewControllerDelegate {
     @objc func playerViewControllerShouldDismiss(_ playerViewController: AVPlayerViewController) -> Bool {
         if let presentedViewController = UIViewController.topMostViewController() as? CommonPlayerViewController,
            presentedViewController.playerVC == playerViewController
@@ -294,7 +301,7 @@ extension CommonPlayerViewController: AVPlayerViewControllerDelegate {
         }
     }
 
-    class PipRecorder {
+    @MainActor class PipRecorder {
         static let shared = PipRecorder()
         var playingPipViewController = [CommonPlayerViewController]()
     }

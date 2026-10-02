@@ -8,6 +8,7 @@
 import AVKit
 import UIKit
 
+@MainActor
 protocol CommonPlayerPlugin: NSObject {
     func addViewToPlayerOverlay(container: UIView)
     func addMenuItems(current: inout [UIMenuElement]) -> [UIMenuElement]

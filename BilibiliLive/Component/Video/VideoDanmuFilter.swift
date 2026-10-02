@@ -7,6 +7,7 @@
 
 import UIKit
 
+@MainActor
 class VideoDanmuFilter {
     static let shared = VideoDanmuFilter()
 
@@ -69,6 +70,7 @@ class VideoDanmuFilter {
     }
 }
 
+@MainActor
 private enum VideoDanmuFilterStorage {
     @UserDefaultCodable("VideoDanmuFilter.filters", defaultValue: [])
     static var filters: [VideoDanmuFilterData.Rule]
@@ -81,8 +83,8 @@ private extension WebRequest.EndPoint {
     static let danmuFilter = "https://api.bilibili.com/x/dm/filter/user"
 }
 
-private struct VideoDanmuFilterData: Codable {
-    struct Rule: Codable {
+private struct VideoDanmuFilterData: Codable, Sendable {
+    struct Rule: Codable, Sendable {
         let filter: String
         let type: Int
     }

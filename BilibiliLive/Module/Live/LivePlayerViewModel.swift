@@ -19,13 +19,14 @@ enum LiveError: String, LocalizedError {
     }
 }
 
+@MainActor
 class LivePlayerViewModel {
     init(room: LiveRoom) {
         self.room = room
         roomID = room.room_id
     }
 
-    deinit {
+    isolated deinit {
         danMuProvider?.stop()
     }
 

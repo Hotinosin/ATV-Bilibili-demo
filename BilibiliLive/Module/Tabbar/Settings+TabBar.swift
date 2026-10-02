@@ -7,6 +7,7 @@
 
 import Foundation
 
+@MainActor
 extension Settings {
     enum TabBarPageSection: String, Codable, CaseIterable {
         case tabBar

@@ -8,6 +8,7 @@
 import AVKit
 import Foundation
 
+@MainActor
 class URLPlayPlugin: NSObject {
     var onPlayFail: (() -> Void)?
 

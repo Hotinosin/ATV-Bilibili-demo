@@ -15,6 +15,7 @@ protocol DanmuProviderProtocol {
     func playerTimeChange(time: TimeInterval)
 }
 
+@MainActor
 class DanmuViewPlugin: NSObject {
     let danMuView = DanmakuView()
 
@@ -92,10 +93,11 @@ extension DanmuViewPlugin: CommonPlayerPlugin {
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 1),
                                                       queue: .main)
         { [weak self] time in
-            guard let self, self.currentPlayer === player else { return }
-            if !Defaults.shared.showDanmu { return }
-            let seconds = time.seconds
-            danmuProvider.playerTimeChange(time: seconds)
+            MainActor.assumeIsolated {
+                guard let self, self.currentPlayer === player else { return }
+                if !Defaults.shared.showDanmu { return }
+                self.danmuProvider.playerTimeChange(time: time.seconds)
+            }
         }
     }
 

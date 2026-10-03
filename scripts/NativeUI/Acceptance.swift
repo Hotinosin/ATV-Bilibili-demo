@@ -1,6 +1,41 @@
 import XCTest
+import UIKit
 
 final class Acceptance: XCTestCase {
+    @MainActor
+    func testLoginPresentationFixture() {
+        let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili.LoginProbe")
+        app.launch()
+        XCTAssertTrue(app.staticTexts["账号登录"].waitForExistence(timeout: 10))
+        let button = app.buttons["重新生成二维码"]
+        XCTAssertTrue(button.exists)
+        let focused = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasFocus == true"), object: button)
+        XCTAssertEqual(XCTWaiter.wait(for: [focused], timeout: 5), .completed)
+        let qr = app.images["登录二维码"]
+        XCTAssertTrue(qr.waitForExistence(timeout: 5))
+        XCTAssertEqual(qr.frame.width, 540, accuracy: 1)
+        XCTAssertEqual(qr.frame.height, 540, accuracy: 1)
+        XCTAssertEqual(qr.frame.midX, 480, accuracy: 1)
+        func qrPixels() -> Data? {
+            let image = app.screenshot().image
+            let scale = image.size.width / app.frame.width
+            let rect = qr.frame.applying(CGAffineTransform(scaleX: scale, y: scale))
+            guard let cropped = image.cgImage?.cropping(to: rect) else { return nil }
+            return UIImage(cgImage: cropped).pngData()
+        }
+        let before = qrPixels()
+        XCTAssertNotNil(before)
+        XCUIRemote.shared.press(.select)
+        sleep(1)
+        XCTAssertTrue(qr.exists)
+        XCTAssertNotEqual(before, qrPixels())
+        print("LOGIN FIXTURE\n\(app.debugDescription)")
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        app.terminate()
+    }
+
     @MainActor
     func testLivePlaybackExit() throws {
         let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")

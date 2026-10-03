@@ -12,6 +12,7 @@ unless device
   device = devices.first.fetch('udid')
 end
 abort 'FAIL: simulator install' unless system('xcrun', 'simctl', 'install', device, File.expand_path(app))
+abort 'FAIL: login fixture' unless system('ruby', File.expand_path('check-native-login.rb', __dir__), '--install', device)
 project = File.expand_path('NativeUI/Acceptance.xcodeproj', __dir__)
 abort 'FAIL: native UI acceptance' unless system('xcodebuild', '-project', project, '-scheme', 'Acceptance',
   '-destination', "platform=tvOS Simulator,id=#{device}", '-derivedDataPath', '/tmp/atv-native-ui-build',

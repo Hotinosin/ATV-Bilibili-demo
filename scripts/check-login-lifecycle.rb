@@ -30,7 +30,7 @@ swift = <<~SWIFT
       var currentLevel = 0, finalLevel = 200
       var oauthKey = ""
       var validationGeneration = 0
-      let qrcodeImageView = ImageView()
+      let loginState = ImageView()
       func generateQRCode(from text: String) -> String? { text }
       #{methods}
       #{disappear}
@@ -41,7 +41,7 @@ swift = <<~SWIFT
           probe.initValidation()
           probe.initValidation()
           ApiRequest.qr[0]("old", "old image")
-          assert(probe.timer == nil && probe.qrcodeImageView.image == nil)
+          assert(probe.timer == nil && probe.loginState.image == nil)
           ApiRequest.qr[1]("new", "new image")
           assert(probe.oauthKey == "new" && probe.timer != nil)
           let oldTimer = probe.timer!
@@ -52,7 +52,7 @@ swift = <<~SWIFT
           probe.viewWillDisappear(false)
           ApiRequest.validation[0](.expire)
           ApiRequest.validation[0](.success("old", "cookies"))
-          assert(probe.timer == nil && probe.qrcodeImageView.image == nil)
+          assert(probe.timer == nil && probe.loginState.image == nil)
           assert(ApiRequest.qr.count == 2 && AccountManager.shared.registrations == 0)
           probe.finalLevel = 0
           probe.startValidationTimer()

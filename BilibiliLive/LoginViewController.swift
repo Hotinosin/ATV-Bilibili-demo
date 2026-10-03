@@ -5,62 +5,15 @@
 //  Created by Etan Chen on 2021/3/28.
 //
 
-import Alamofire
 import Foundation
 import SnapKit
-import SwiftyJSON
 import UIKit
+import SwiftUI
 
 class LoginViewController: UIViewController {
     private let ciContext = CIContext()
 
-    private let qrcodeImageView: UIImageView = {
-        let imageView = UIImageView()
-        imageView.contentMode = .scaleAspectFit
-        imageView.translatesAutoresizingMaskIntoConstraints = false
-        return imageView
-    }()
-
-    private let regenerateButton: UIButton = {
-        var config = UIButton.Configuration.plain()
-        config.title = "重新生成二维码"
-        config.contentInsets = NSDirectionalEdgeInsets(top: 20, leading: 40, bottom: 20, trailing: 40)
-
-        let button = UIButton(configuration: config)
-        button.translatesAutoresizingMaskIntoConstraints = false
-        return button
-    }()
-
-    private let leftContainerView: UIView = {
-        let view = UIView()
-        view.translatesAutoresizingMaskIntoConstraints = false
-        return view
-    }()
-
-    private let dividerView: UIView = {
-        let view = UIView()
-        view.backgroundColor = UIColor(white: 0.3333333333, alpha: 1)
-        view.translatesAutoresizingMaskIntoConstraints = false
-        return view
-    }()
-
-    private let titleLabel: UILabel = {
-        let label = UILabel()
-        label.text = "账号登录"
-        label.font = UIFont.preferredFont(forTextStyle: .title1)
-        label.translatesAutoresizingMaskIntoConstraints = false
-        return label
-    }()
-
-    private let guideLabel: UILabel = {
-        let label = UILabel()
-        label.text = "1 请打开BiliBili官方手机客户端扫码登录\n\n2. 如果登录失败尝试点击重新生成二维码"
-        label.font = UIFont.preferredFont(forTextStyle: .headline)
-        label.numberOfLines = 0
-        label.lineBreakMode = .byTruncatingTail
-        label.translatesAutoresizingMaskIntoConstraints = false
-        return label
-    }()
+    private let loginState = LoginScreenState()
 
     var currentLevel: Int = 0, finalLevel: Int = 200
     var timer: Timer?
@@ -86,7 +39,7 @@ class LoginViewController: UIViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         validationGeneration += 1
-        qrcodeImageView.image = nil
+        loginState.image = nil
         stopValidationTimer()
     }
 
@@ -140,7 +93,7 @@ class LoginViewController: UIViewController {
         ApiRequest.requestLoginQR { [weak self] code, url in
             guard let self, self.validationGeneration == generation else { return }
             let image = self.generateQRCode(from: url)
-            self.qrcodeImageView.image = image
+            self.loginState.image = image
             self.oauthKey = code
             self.startValidationTimer()
         }
@@ -168,7 +121,7 @@ class LoginViewController: UIViewController {
     }
 
     func didValidationSuccess() {
-        qrcodeImageView.image = nil
+        loginState.image = nil
         AppDelegate.shared.showTabBar()
         stopValidationTimer()
     }
@@ -194,57 +147,68 @@ class LoginViewController: UIViewController {
         }
     }
 
-    @objc private func actionStart() {
-        initValidation()
-    }
-
     private func setupUI() {
         view.backgroundColor = .black
+        let host = UIHostingController(rootView: LoginScreen(state: loginState) { [weak self] in self?.initValidation() })
+        host.safeAreaRegions = []
+        addChild(host)
+        view.addSubview(host.view)
+        host.view.snp.makeConstraints { $0.edges.equalToSuperview() }
+        host.didMove(toParent: self)
+    }
 
-        view.addSubview(leftContainerView)
-        view.addSubview(dividerView)
-        view.addSubview(titleLabel)
-        view.addSubview(guideLabel)
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        loginState.insets = view.safeAreaInsets
+    }
+}
 
-        let qrStackView = UIStackView(arrangedSubviews: [qrcodeImageView, regenerateButton])
-        qrStackView.axis = .vertical
-        qrStackView.alignment = .center
-        qrStackView.spacing = 50
-        qrStackView.translatesAutoresizingMaskIntoConstraints = false
-        leftContainerView.addSubview(qrStackView)
+@MainActor
+final class LoginScreenState: ObservableObject {
+    @Published var image: UIImage?
+    @Published var insets = UIEdgeInsets.zero
+}
 
-        regenerateButton.addTarget(self, action: #selector(actionStart), for: .primaryActionTriggered)
+struct LoginScreen: View {
+    @ObservedObject var state: LoginScreenState
+    let regenerate: () -> Void
 
-        leftContainerView.snp.makeConstraints { make in
-            make.leading.equalToSuperview()
-            make.top.equalTo(view.safeAreaLayoutGuide.snp.top)
-            make.bottom.equalToSuperview()
-            make.width.equalToSuperview().multipliedBy(0.5)
+    var body: some View {
+        GeometryReader { geometry in
+            HStack(spacing: 0) {
+                VStack(spacing: 50) {
+                    Group {
+                        if let image = state.image {
+                            Image(uiImage: image).resizable().interpolation(.none).scaledToFit()
+                        } else {
+                            Color.clear
+                        }
+                    }
+                    .frame(width: 540, height: 540)
+                    .accessibilityLabel("登录二维码")
+                    Button("重新生成二维码", action: regenerate)
+                        .padding(.horizontal, 40)
+                        .padding(.vertical, 20)
+                }
+                .frame(width: geometry.size.width / 2, height: geometry.size.height - state.insets.top)
+                .padding(.top, state.insets.top)
+                VStack(alignment: .leading, spacing: 50) {
+                    Text("账号登录").font(.title)
+                    Text("1 请打开BiliBili官方手机客户端扫码登录\n\n2. 如果登录失败尝试点击重新生成二维码")
+                        .font(.headline)
+                    Spacer()
+                }
+                .padding(.leading, 102)
+                .padding(.trailing, state.insets.right + 100)
+                .padding(.top, state.insets.top + 120)
+                .frame(width: geometry.size.width / 2, alignment: .topLeading)
+            }
+            .overlay(alignment: .center) {
+                Rectangle().fill(Color(white: 1 / 3)).frame(width: 2)
+                    .padding(.top, state.insets.top).padding(.bottom, state.insets.bottom)
+                    .allowsHitTesting(false)
+            }
         }
-
-        qrStackView.snp.makeConstraints { make in
-            make.center.equalToSuperview()
-        }
-
-        qrcodeImageView.snp.makeConstraints { make in
-            make.width.height.equalTo(540)
-        }
-
-        dividerView.snp.makeConstraints { make in
-            make.centerX.equalToSuperview()
-            make.top.bottom.equalTo(view.safeAreaLayoutGuide)
-            make.width.equalTo(2)
-        }
-
-        titleLabel.snp.makeConstraints { make in
-            make.leading.equalTo(dividerView.snp.trailing).offset(100)
-            make.top.equalTo(view.safeAreaLayoutGuide.snp.top).offset(120)
-        }
-
-        guideLabel.snp.makeConstraints { make in
-            make.leading.equalTo(dividerView.snp.trailing).offset(100)
-            make.top.equalTo(titleLabel.snp.bottom).offset(50)
-            make.trailing.lessThanOrEqualTo(view.safeAreaLayoutGuide.snp.trailing).offset(-100)
-        }
+        .background(.black)
     }
 }

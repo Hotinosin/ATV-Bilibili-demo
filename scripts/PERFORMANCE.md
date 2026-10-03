@@ -45,6 +45,22 @@ No list-length limit or new long-lived identifier cache was introduced.
 
 ## Pending measurement / optimization
 
+Current ordinary-danmaku-on follow-up passes the fixed-start ten-minute
+playback/exit test in `/tmp/atv-memory-after-danmu-fixed.log`. The clone's actual
+preferences were checked as danmuStatus=true and danmuMask=false. During test
+elapsed 180-480s, 20 footprint samples measured 226-240 MB (mean 232.0 MB);
+after exit footprint was about 164 MB. Logs are
+`/tmp/atv-memory-after-danmu-footprint.log` and
+`/tmp/atv-memory-after-danmu-resources.csv`. The menu's "Show Danmu" label is
+constant in production and is not used as an on/off assertion. The first
+preparation attempt used a stale container path and was interrupted, not counted
+as acceptance. The migration-baseline ordinary-danmaku-on run also passed in
+`/tmp/atv-memory-before-danmu-fixed.log`. Its identical 180-480s window measured
+229-243 MB (20 samples, mean 237.2 MB); after exit footprint was about 167 MB.
+The current mean 232.0 MB is close to the baseline, not evidence of a general
+performance gain. Neither ten-minute fixed-video pair reproduces a migration
+memory increase; other videos, longer playback and hardware remain unverified.
+
 Metric correction for the ordinary-video comparison: pre-migration fixed-start
 ten-minute playback/exit passes in `/tmp/atv-memory-before-fixed.log`. During that
 run RSS around 684 MB coincided with phys_footprint around 313 MB; later RSS was

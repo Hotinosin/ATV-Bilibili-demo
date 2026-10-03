@@ -1,5 +1,6 @@
 import XCTest
 import UIKit
+import Darwin
 
 final class Acceptance: XCTestCase {
     @MainActor
@@ -38,6 +39,16 @@ final class Acceptance: XCTestCase {
 
     @MainActor
     func testLivePlaybackExit() throws {
+        try checkLivePlayback(observationSeconds: 0)
+    }
+
+    @MainActor
+    func testLivePlaybackSoak() throws {
+        try checkLivePlayback(observationSeconds: 600)
+    }
+
+    @MainActor
+    private func checkLivePlayback(observationSeconds: UInt32) throws {
         let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
         app.launch()
         XCTAssertTrue(app.buttons["网页端推荐"].waitForExistence(timeout: 20))
@@ -61,6 +72,28 @@ final class Acceptance: XCTestCase {
         XCTAssertTrue(app.cells.matching(NSPredicate(format: "label CONTAINS 'Show Danmu'")).firstMatch.exists)
         XCTAssertEqual(app.state, .runningForeground)
         print("LIVE PLAYBACK\n\(app.debugDescription)")
+        if observationSeconds > 0 {
+            // Live AVKit reports wall-clock HH:mm, unlike the VOD elapsed-time label.
+            func clockMinutes(_ value: String) -> Int {
+                value.split(separator: ":").reduce(0) { $0 * 60 + (Int($1) ?? 0) }
+            }
+            let elapsed = app.otherElements["AXElapsedTime"]
+            XCTAssertTrue(elapsed.exists)
+            let before = clockMinutes(elapsed.label)
+            for _ in 0..<(observationSeconds / 10) {
+                sleep(10)
+                guard app.state == .runningForeground, !app.alerts.firstMatch.exists else {
+                    XCTFail("Live playback left foreground or presented an error")
+                    return
+                }
+            }
+            XCUIRemote.shared.press(.down)
+            XCTAssertTrue(elapsed.waitForExistence(timeout: 5))
+            let after = clockMinutes(elapsed.label)
+            let advancedMinutes = (after - before + 1440) % 1440
+            XCTAssertGreaterThanOrEqual(advancedMinutes, Int(observationSeconds / 60) - 1)
+            print("LIVE SOAK clock minutes \(before) -> \(after)")
+        }
         for _ in 0..<6 {
             if app.buttons["正在直播"].exists { break }
             XCUIRemote.shared.press(.menu)
@@ -300,10 +333,27 @@ final class Acceptance: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == '播放' OR label == '继续播放'")).firstMatch.waitForExistence(timeout: 20))
         XCUIRemote.shared.press(.select)
         sleep(10)
+        do { try seekFixtureToStart() } catch {
+            XCTFail("Unable to reset fixed fixture: \(error)")
+            return
+        }
+        sleep(2)
         XCUIRemote.shared.press(.down)
         sleep(1)
         let start = app.otherElements["AXElapsedTime"].label
-        print("SOAK REMAINING \(app.otherElements["AXRemainingTime"].label)")
+        let startSeconds = start.split(separator: ":").reduce(0) { $0 * 60 + (Int($1) ?? 0) }
+        guard startSeconds <= 15 else {
+            XCTFail("Fixed fixture did not seek to the same starting point: \(start)")
+            return
+        }
+        let remaining = app.otherElements["AXRemainingTime"].label
+        let remainingSeconds = remaining.replacingOccurrences(of: "-", with: "")
+            .split(separator: ":").reduce(0) { $0 * 60 + (Int($1) ?? 0) }
+        guard remainingSeconds >= 650 else {
+            XCTFail("Fixed playback fixture has insufficient remaining duration: \(remaining)")
+            return
+        }
+        print("SOAK REMAINING \(remaining)")
         print("SOAK START\n\(app.debugDescription)")
         for _ in 0..<60 {
             sleep(10)
@@ -324,6 +374,50 @@ final class Acceptance: XCTestCase {
         print("SOAK EXIT")
         sleep(30)
         XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    private func seekFixtureToStart() throws {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw POSIXError(.EIO) }
+        defer { Darwin.close(fd) }
+        var timeout = timeval(tv_sec: 3, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        var noSignal: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = UInt16(9958).bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        guard connected == 0 else { throw POSIXError(.ECONNREFUSED) }
+        func write(_ data: Data) throws {
+            try data.withUnsafeBytes { bytes in
+                var offset = 0
+                while offset < bytes.count {
+                    let count = Darwin.send(fd, bytes.baseAddress! + offset, bytes.count - offset, 0)
+                    guard count > 0 else { throw POSIXError(.EIO) }
+                    offset += count
+                }
+            }
+        }
+        try write(Data("SETUP /projection HTTP/1.1\r\nSession: memory-fixture\r\n\r\n".utf8))
+        var header = Data()
+        while !header.suffix(4).elementsEqual([13, 10, 13, 10]) {
+            var byte: UInt8 = 0
+            guard header.count < 65_536, recv(fd, &byte, 1, 0) == 1 else { throw POSIXError(.EIO) }
+            header.append(byte)
+        }
+        guard String(decoding: header, as: UTF8.self).hasPrefix("NVA 200 OK") else { throw POSIXError(.EPROTO) }
+        let body = Array("{\"seekTs\":0}".utf8)
+        var packet: [UInt8] = [0xe0, 3, 0, 0, 0, 1, 1, 3, 100, 109, 67, 4, 83, 101, 101, 107, 0, 0, 0, UInt8(body.count)]
+        packet.append(contentsOf: body)
+        try write(Data(packet))
+        // Keep the session active until the main-actor command is delivered.
+        sleep(1)
     }
 
     @MainActor

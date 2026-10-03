@@ -45,6 +45,52 @@ No list-length limit or new long-lived identifier cache was introduced.
 
 ## Pending measurement / optimization
 
+Metric correction for the ordinary-video comparison: pre-migration fixed-start
+ten-minute playback/exit passes in `/tmp/atv-memory-before-fixed.log`. During that
+run RSS around 684 MB coincided with phys_footprint around 313 MB; later RSS was
+about 509 MB while footprint was about 267 MB. The system footprint samples
+(`/tmp/atv-memory-before-footprint.log`) range 264-321 MB during their captured
+playback window. These distinct metrics must not be compared interchangeably
+with the user's prior Xcode Memory reading. After exit RSS was about 386 MB with
+0.4-0.8% CPU. The RSS sampler was deliberately ended by terminating the app for
+the version swap; its subsequent process-exited message is not a crash.
+Current Release passed the same ten-minute playback/exit test in the same clone,
+with the same video, 00:04 start and 1:00:45 remaining. Logs are
+`/tmp/atv-memory-after-fixed.log`, `/tmp/atv-memory-after-fixed-resources.csv`
+and `/tmp/atv-memory-after-footprint.log`. In the common test-elapsed 180-480s
+window, 20 footprint samples per version measured before 267-321 MB (mean
+298.5 MB), after 224-235 MB (mean 229.8 MB). Current footprint fell to about
+166 MB after exit. This single fixture with both danmaku and masking disabled
+does not reproduce a migration memory regression; it is not a general performance
+gain claim. Ordinary-danmaku-on and comment-panel comparisons remain pending.
+Footprint collection started at different offsets, so initial samples alone
+must not be used for comparison.
+
+Ordinary-video memory A/B preparation: pre-migration c9694bd Release builds
+successfully with the same Xcode 27 SDK in `/tmp/atv-pre-migration-memory-build`.
+An independent clone (19B2319A-041B-42CB-BC02-188568214EF6) preserves the original
+simulator installation. Its actual app preferences verify danmuMask=false and
+danmuStatus=false. The initial history-resume attempt had only 3:40 remaining
+and was interrupted; it is not accepted. The shared soak test now seeks through
+existing NVA control, verifies an initial position <=15 seconds and requires at
+least 650 seconds remaining. `/tmp/atv-memory-before-fixed.log` verifies 00:04
+with 1:00:45 remaining; its ten-minute run passed and RSS samples are in
+`/tmp/atv-memory-before-fixed-resources.csv`. The matched current run also passed;
+ordinary-danmaku-on comparison remains required. Simulator RSS is not
+directly interchangeable with the user's earlier approximately 280 MB Xcode
+Memory reading, and no migration regression conclusion is established yet.
+
+Live follow-up: `/tmp/atv-nio-live-soak.log` observed a ten-minute foreground
+window, then returned to the live list. The test failed because it treated AVKit's
+live wall-clock label (13:49 -> 13:59) as VOD seconds and expected a 550-second
+delta. The live-only assertion now uses clock minutes with midnight wrapping;
+`/tmp/atv-nio-live-clock-soak.log` is the passing targeted rerun (842 -> 852
+clock minutes, then exit). This is separate from ordinary-video memory acceptance.
+`/tmp/atv-nio-live-resources.csv` records roughly 508 MB initially, 436-439 MB
+late in playback, and about 219 MB / 0.6% CPU after exit. These are simulator
+process observations, not proof of decoded-frame continuity or physical-device
+performance. The failed original run is not relabeled as a passing test.
+
 2026-10-03 post-NIO idle sample: the installed Release simulator app was left on
 the recommendation page for 180.6 seconds. `/tmp/atv-nio-idle-resources.csv`
 records 138.27 MB initial RSS and 140.52 MB final RSS; after 20 seconds the range

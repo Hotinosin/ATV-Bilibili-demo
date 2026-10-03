@@ -45,6 +45,18 @@ No list-length limit or new long-lived identifier cache was introduced.
 
 ## Pending measurement / optimization
 
+Isolated artwork/metadata check now uses real UIKit PNG encoding at 640x360
+points, extracts production createMetadataItem/makeArtwork, reads metadata with
+load(.dataValue), verifies encoded-byte equality and decoded pixel dimensions,
+then checks weak metadata/artwork references after release. All 100 iterations
+and the existing background artwork callback pass with
+`ruby scripts/check-player-artwork.rb --simulator`, without deprecation warnings.
+Initial probe failures compared UIImage point sizes despite PNG losing display
+scale; corrected checks compare pixels and those attempts are not accepted.
+This does not invoke actual Kingfisher cache retrieval or detect raw Data-buffer
+leaks, so the 512 KiB candidate remains unattributed. No production image quality,
+cache limit, original detail background or conversion path was changed.
+
 Allocation-stack follow-up passes the same three-cycle test in
 `/tmp/atv-repeat-stacks-ui.log`. Only its independent diagnostic entry enables
 MallocStackLogging; ordinary lifecycle/performance tests leave it disabled.

@@ -3,14 +3,48 @@ require 'tmpdir'
 
 source = File.read(File.expand_path('../BilibiliLive/Component/Player/AVPlayerMetaUtils.swift', __dir__))
 method = source[/    nonisolated static func makeArtwork\(.*?\n    \}/m] or abort 'FAIL: nonisolated artwork boundary missing'
+metadata = source[/    static func createMetadataItem.*?\n    \}/m] or abort 'FAIL: metadata helper missing'
 swift = <<~SWIFT
+  import AVKit
   import UIKit
   import MediaPlayer
   enum Probe {
   #{method}
+  #{metadata}
   }
   @main struct Check {
-      static func main() async {
+      @MainActor static func main() async {
+          for _ in 0..<100 {
+              weak var releasedMetadata: AVMetadataItem?
+              weak var releasedArtwork: MPMediaItemArtwork?
+              var pendingMetadata: AVMetadataItem?
+              var encoded: Data?
+              autoreleasepool {
+                  let image = UIGraphicsImageRenderer(size: CGSize(width: 640, height: 360)).image { context in
+                      for row in 0..<360 {
+                          UIColor(red: CGFloat(row % 31) / 31, green: CGFloat(row % 47) / 47,
+                                  blue: CGFloat(row % 59) / 59, alpha: 1).setFill()
+                          context.fill(CGRect(x: 0, y: row, width: 640, height: 1))
+                      }
+                  }
+                  let data = autoreleasepool { image.pngData()! }
+                  let item = Probe.createMetadataItem(for: .commonIdentifierArtwork, value: data)!
+                  let decoded = UIImage(data: data)!
+                  assert(decoded.cgImage?.width == image.cgImage?.width)
+                  assert(decoded.cgImage?.height == image.cgImage?.height)
+                  let artwork = Probe.makeArtwork(image: image)
+                  releasedMetadata = item
+                  releasedArtwork = artwork
+                  pendingMetadata = item
+                  encoded = data
+              }
+              let loaded = try! await pendingMetadata!.load(.dataValue)
+              assert(loaded == encoded)
+              pendingMetadata = nil
+              await Task.yield()
+              assert(releasedMetadata == nil && releasedArtwork == nil)
+          }
+          print("PASS: 100 real PNG metadata round trips release metadata/artwork objects; not a Data-buffer leak detector")
           await Task.detached {
               let image = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 9)).image { _ in }
               let artwork = Probe.makeArtwork(image: image)

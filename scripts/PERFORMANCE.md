@@ -45,6 +45,25 @@ No list-length limit or new long-lived identifier cache was introduced.
 
 ## Pending measurement / optimization
 
+2026-10-03 Swift 6 acceptance: fixed long-video playback advanced at least 550
+seconds during a ten-minute simulator run (`/tmp/atv-long-profile-ui.log`).
+Instrumented process samples (`/tmp/atv-long-profile-resources.csv`) fell from
+about 553 MB RSS after warmup to about 306 MB late in playback. After leaving
+playback, CPU was 0.4–0.8% and RSS 223–300 MB. The nine-minute Allocations
+attachment is `/tmp/atv-long-allocations.trace`; CLI export exposes no allocation
+summary, so this is not an allocation-retention or leak-attribution conclusion.
+The fixture is an authenticated account's long podcast in History, not a portable
+fixture for arbitrary accounts. Hardware playback/casting remain unverified.
+
+Ordinary danmaku with masking disabled also passes ten-minute playback-time and
+foreground checks (`/tmp/atv-long-ordinary-danmu.log`). Its process samples stayed
+mostly around 570–582 MB after warmup, fell to about 511 MB later, and reached
+439–440 MB / 0.4–0.8% CPU after leaving playback. Both preferences were restored
+and independently checked. The completed Allocations trace is
+`/tmp/atv-long-ordinary-danmu.trace`. No monotonic RSS growth was reproduced in
+these two runs; chapter-rich content, live playback and physical-device comparison
+are not covered by this result. No before/after improvement percentage is claimed.
+
 - P0: Record a 10-minute single-video Allocations/VM baseline with masks disabled.
   Compare allocations after warmup, while playing, after stopping and after exit.
   Repeat with ordinary danmaku off/on and chapter-free/chapter-rich videos.

@@ -2,22 +2,221 @@ import XCTest
 
 final class Acceptance: XCTestCase {
     @MainActor
-    func testPlaybackSoak() {
+    func testOrdinaryDanmuWithoutMask() {
+        let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
+        app.launch()
+        XCTAssertTrue(app.buttons["网页端推荐"].waitForExistence(timeout: 20))
+        func openSettings() {
+            XCUIRemote.shared.press(.left)
+            let settings = app.cells.containing(.staticText, identifier: "设置").firstMatch
+            focus(settings, in: app)
+            XCUIRemote.shared.press(.select)
+        }
+        openSettings()
+        let mask = app.switches["智能防档弹幕"]
+        for _ in 0..<30 {
+            if mask.exists { break }
+            XCUIRemote.shared.press(.down)
+        }
+        guard mask.exists else { XCTFail("Mask setting missing"); return }
+        let original = mask.value as? String
+        var danmuEnabled = false
+        XCTAssertTrue(original == "0" || original == "1")
+        defer {
+            if danmuEnabled {
+                XCUIRemote.shared.press(.down)
+                sleep(1)
+                let control = app.cells.matching(NSPredicate(format: "label CONTAINS 'Show Danmu'")).firstMatch
+                if control.exists {
+                    focus(control, in: app)
+                    XCUIRemote.shared.press(.select)
+                }
+            }
+            if original == "1" {
+                app.launch()
+                if app.buttons["网页端推荐"].waitForExistence(timeout: 20) {
+                    openSettings()
+                    for _ in 0..<30 {
+                        if mask.exists { break }
+                        XCUIRemote.shared.press(.down)
+                    }
+                    if mask.exists && mask.value as? String == "0" {
+                        focus(mask, in: app)
+                        XCUIRemote.shared.press(.select)
+                    }
+                    XCTAssertEqual(mask.value as? String, original)
+                }
+            }
+        }
+        if original == "1" {
+            focus(mask, in: app)
+            XCUIRemote.shared.press(.select)
+            XCTAssertEqual(mask.value as? String, "0")
+        }
+        XCUIRemote.shared.press(.left)
+        let history = app.cells.containing(.staticText, identifier: "历史").firstMatch
+        focus(history, in: app)
+        XCUIRemote.shared.press(.select)
+        sleep(3)
+        let longVideo = app.cells.containing(.staticText, identifier: "在iPhone Duo的现场，我们却想聊聊A20 Pro｜ft.极客湾云飞，虽然但是张黑黑｜2026苹果秋季发布会现场特别播客").firstMatch
+        for _ in 0..<12 {
+            if longVideo.exists { break }
+            XCUIRemote.shared.press(.down)
+        }
+        guard longVideo.exists else { XCTFail("Long video fixture missing"); return }
+        focus(longVideo, in: app)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == '播放' OR label == '继续播放'")).firstMatch.waitForExistence(timeout: 20))
+        XCUIRemote.shared.press(.select)
+        sleep(8)
+        XCUIRemote.shared.press(.down)
+        sleep(2)
+        let danmu = app.cells.matching(NSPredicate(format: "label CONTAINS 'Show Danmu'")).firstMatch
+        guard danmu.exists else { XCTFail("Danmu control missing"); return }
+        focus(danmu, in: app)
+        XCUIRemote.shared.press(.select)
+        danmuEnabled = true
+        let start = app.otherElements["AXElapsedTime"].label
+        print("ORDINARY DANMU START\n\(app.debugDescription)")
+        for _ in 0..<60 {
+            sleep(10)
+            XCTAssertEqual(app.state, .runningForeground)
+        }
+        XCTAssertEqual(app.state, .runningForeground)
+        XCUIRemote.shared.press(.down)
+        sleep(1)
+        let end = app.otherElements["AXElapsedTime"].label
+        func seconds(_ value: String) -> Int {
+            value.split(separator: ":").reduce(0) { $0 * 60 + (Int($1) ?? 0) }
+        }
+        XCTAssertGreaterThanOrEqual(seconds(end) - seconds(start), 550)
+        focus(danmu, in: app)
+        XCUIRemote.shared.press(.select)
+        danmuEnabled = false
+        for _ in 0..<6 {
+            if app.buttons["网页端推荐"].exists { break }
+            XCUIRemote.shared.press(.menu)
+            sleep(1)
+        }
+        print("ORDINARY DANMU EXIT")
+        sleep(30)
+    }
+
+    @MainActor
+    func testAccountCancel() {
+        let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
+        app.launch()
+        XCTAssertTrue(app.buttons["网页端推荐"].waitForExistence(timeout: 20))
+        XCUIRemote.shared.press(.left)
+        let account = app.otherElements["账号，退出登录"]
+        XCTAssertTrue(account.waitForExistence(timeout: 5))
+        focus(account, in: app)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5))
+        guard app.alerts.firstMatch.buttons.matching(identifier: "取消").allElementsBoundByIndex.contains(where: { $0.hasFocus }) else {
+            XCTFail("Logout must default to Cancel")
+            return
+        }
+        XCUIRemote.shared.press(.select)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        XCTAssertTrue(account.exists)
+    }
+
+    @MainActor
+    func testHistoryResume() {
         let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
         app.launch()
         XCTAssertTrue(app.buttons["网页端推荐"].waitForExistence(timeout: 20))
         XCUIRemote.shared.press(.down)
+        let title = app.cells.matching(NSPredicate(format: "hasFocus == true")).firstMatch.staticTexts.allElementsBoundByIndex.first { Int($0.label) == nil && $0.frame.height > 25 }!.label
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == '播放' OR label == '继续播放'")).firstMatch.waitForExistence(timeout: 20))
+        XCUIRemote.shared.press(.select)
+        sleep(65)
+        XCUIRemote.shared.press(.down)
+        sleep(2)
+        let before = app.otherElements["AXElapsedTime"].label
+        for _ in 0..<6 {
+            if app.buttons["网页端推荐"].exists { break }
+            XCUIRemote.shared.press(.menu)
+            sleep(1)
+        }
+        sleep(2)
+        XCUIRemote.shared.press(.left)
+        let history = app.cells.containing(.staticText, identifier: "历史").firstMatch
+        for _ in 0..<4 {
+            if history.exists { break }
+            XCUIRemote.shared.press(.left)
+        }
+        print("HISTORY ENTRY\n\(app.debugDescription)")
+        XCTAssertTrue(history.waitForExistence(timeout: 10))
+        focus(history, in: app)
+        XCUIRemote.shared.press(.select)
+        sleep(3)
+        let record = app.cells.containing(.staticText, identifier: title).firstMatch
+        XCTAssertTrue(record.waitForExistence(timeout: 20))
+        focus(record, in: app)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(app.staticTexts["继续播放"].waitForExistence(timeout: 20))
+        XCUIRemote.shared.press(.select)
+        sleep(8)
+        XCUIRemote.shared.press(.down)
+        sleep(2)
+        let after = app.otherElements["AXElapsedTime"].label
+        func seconds(_ value: String) -> Int {
+            value.split(separator: ":").reduce(0) { $0 * 60 + (Int($1) ?? 0) }
+        }
+        XCTAssertGreaterThan(seconds(before), 40)
+        XCTAssertGreaterThanOrEqual(seconds(after), seconds(before) - 5)
+        XCTAssertLessThanOrEqual(seconds(after), seconds(before) + 30)
+        print("HISTORY RESUME \(before) -> \(after)")
+        XCUIRemote.shared.press(.menu)
+        XCUIRemote.shared.press(.menu)
+    }
+
+    @MainActor
+    func testPlaybackSoak() {
+        let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
+        app.launch()
+        XCTAssertTrue(app.buttons["网页端推荐"].waitForExistence(timeout: 20))
+        XCUIRemote.shared.press(.left)
+        let history = app.cells.containing(.staticText, identifier: "历史").firstMatch
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
+        focus(history, in: app)
+        XCUIRemote.shared.press(.select)
+        sleep(3)
+        let longVideo = app.cells.containing(.staticText, identifier: "在iPhone Duo的现场，我们却想聊聊A20 Pro｜ft.极客湾云飞，虽然但是张黑黑｜2026苹果秋季发布会现场特别播客").firstMatch
+        for _ in 0..<12 {
+            if longVideo.exists { break }
+            XCUIRemote.shared.press(.down)
+        }
+        XCTAssertTrue(longVideo.exists)
+        focus(longVideo, in: app)
         XCUIRemote.shared.press(.select)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == '播放' OR label == '继续播放'")).firstMatch.waitForExistence(timeout: 20))
         XCUIRemote.shared.press(.select)
         sleep(10)
+        XCUIRemote.shared.press(.down)
+        sleep(1)
+        let start = app.otherElements["AXElapsedTime"].label
+        print("SOAK REMAINING \(app.otherElements["AXRemainingTime"].label)")
         print("SOAK START\n\(app.debugDescription)")
-        for _ in 0..<12 {
+        for _ in 0..<60 {
             sleep(10)
             XCTAssertEqual(app.state, .runningForeground)
         }
-        XCUIRemote.shared.press(.menu)
-        XCUIRemote.shared.press(.menu)
+        XCUIRemote.shared.press(.down)
+        sleep(1)
+        let end = app.otherElements["AXElapsedTime"].label
+        func seconds(_ value: String) -> Int {
+            value.split(separator: ":").reduce(0) { $0 * 60 + (Int($1) ?? 0) }
+        }
+        XCTAssertGreaterThanOrEqual(seconds(end) - seconds(start), 550)
+        for _ in 0..<6 {
+            if app.buttons["网页端推荐"].exists { break }
+            XCUIRemote.shared.press(.menu)
+            sleep(1)
+        }
         print("SOAK EXIT")
         sleep(30)
         XCTAssertEqual(app.state, .runningForeground)
@@ -191,6 +390,13 @@ final class Acceptance: XCTestCase {
         let icon = app.images.allElementsBoundByIndex.first { $0.frame.width == 560 }!
         XCTAssertEqual(icon.frame.midX, 480, accuracy: 1)
         XCTAssertEqual(icon.frame.midY, 540, accuracy: 1)
+        let quality = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '最高画质'")).firstMatch
+        focus(quality, in: app)
+        XCUIRemote.shared.press(.select)
+        print("SETTINGS OPTIONS\n\(app.debugDescription)")
+        XCTAssertTrue(app.buttons.matching(identifier: "1080p").firstMatch.waitForExistence(timeout: 5))
+        XCUIRemote.shared.press(.menu)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
         for _ in 0..<15 { XCUIRemote.shared.press(.down) }
         XCTAssertFalse(firstSwitch.exists)
         XCTAssertEqual(heading.frame, headingFrame)

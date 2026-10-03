@@ -55,6 +55,14 @@ not a proven leak or a resolved issue. The initial recommendation sample was
 88 MB but represents a different, unwarmed page and is not a release target.
 Baseline cycle comparison, more cycles and allocation attribution remain pending.
 Artifacts: `/tmp/atv-repeat-lifecycle-{footprint.log,resources.csv}`.
+The pre-migration same-process three-cycle run also passes in
+`/tmp/atv-repeat-before-ui.log`, with ordinary danmaku on and masking off verified
+in the clone's actual preferences. Its matched exit windows measured
+169/176/181 MB (three samples each), compared with current 172/177/183 MB.
+The similar small stepwise retention is not evidence of a migration-introduced
+regression; three cycles cannot prove a plateau or exclude longer-term leaks.
+Logs are `/tmp/atv-repeat-before-{footprint.log,resources.csv}`. Initial-page
+footprint was not captured in the baseline and is not fabricated for comparison.
 
 Comment-panel observation passes in `/tmp/atv-comment-memory-history-ui.log`:
 the fixed long history video is reset through NVA, then playback, comment list,

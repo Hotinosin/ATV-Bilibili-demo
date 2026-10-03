@@ -237,7 +237,7 @@ final class Acceptance: XCTestCase {
         let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
         app.launch()
         XCTAssertTrue(app.buttons["网页端推荐"].waitForExistence(timeout: 20))
-        XCUIRemote.shared.press(.down)
+        guard focusFirstVideo(in: app) else { return }
         let title = app.cells.matching(NSPredicate(format: "hasFocus == true")).firstMatch.staticTexts.allElementsBoundByIndex.first { Int($0.label) == nil && $0.frame.height > 25 }!.label
         XCUIRemote.shared.press(.select)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == '播放' OR label == '继续播放'")).firstMatch.waitForExistence(timeout: 20))
@@ -383,7 +383,7 @@ final class Acceptance: XCTestCase {
         let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
         app.launch()
         XCTAssertTrue(app.buttons["网页端推荐"].waitForExistence(timeout: 20))
-        XCUIRemote.shared.press(.down)
+        guard focusFirstVideo(in: app) else { return }
         XCUIRemote.shared.press(.select)
         let play = app.staticTexts.matching(NSPredicate(format: "label == '播放' OR label == '继续播放'")).firstMatch
         XCTAssertTrue(play.waitForExistence(timeout: 20))
@@ -416,6 +416,21 @@ final class Acceptance: XCTestCase {
         XCUIRemote.shared.press(.menu)
         XCUIRemote.shared.press(.menu)
         XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    @MainActor
+    private func focusFirstVideo(in app: XCUIApplication) -> Bool {
+        guard app.cells.firstMatch.waitForExistence(timeout: 20) else {
+            XCTFail("Recommendation grid did not load")
+            return false
+        }
+        XCUIRemote.shared.press(.down)
+        let cell = app.cells.matching(NSPredicate(format: "hasFocus == true")).firstMatch
+        guard cell.waitForExistence(timeout: 5) else {
+            XCTFail("Down did not focus a video card")
+            return false
+        }
+        return true
     }
 
     @MainActor

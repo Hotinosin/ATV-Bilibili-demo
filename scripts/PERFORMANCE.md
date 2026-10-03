@@ -45,6 +45,27 @@ No list-length limit or new long-lived identifier cache was introduced.
 
 ## Pending measurement / optimization
 
+Leaks diagnostic follow-up: the current same-process three-cycle UI test passes
+with the analyzer attached (`/tmp/atv-repeat-leaks-ui.log`). xctrace completed
+360 seconds but crashed while saving, with NSRangeException in XRSharingArchiver
+for a 3,831,980,987-byte archive field (`/tmp/atv-repeat-leaks-record.log`). The
+App PID 36559 remained alive; this is not an application crash. The exported
+TOC has no allocation/leak data schema, so its tracks do not establish a usable
+leak report. The failed 10 GB trace was removed after preserving
+`/tmp/atv-repeat-leaks-toc.xml` and the logs.
+Native `leaks --noContent --outputGraph` successfully captured an 8.07 MB graph
+at `/tmp/atv-repeat-after.memgraph`. Offline analysis reports 3619 candidate
+leaks totaling 881792 bytes (`/tmp/atv-repeat-after-leaks-analysis.log`), but
+no allocation backtraces are available for attribution. `heap` identifies SVGNode
+as CoreSVG, not the project's PocketSVG; names alone do not justify a vendor fix.
+The heap summary (`/tmp/atv-repeat-after-heap.log`) lists no VideoPlayer,
+VideoDetail, ResourceLoader, MaskProvider, ReplyDetail or BVideo plugin instances;
+only the shared CommonPlayer PipRecorder and DanmuWebPlayerConfig storage match
+the related names. This supports release of these named instances at this point,
+not proof of no retained objects or no leaks. Instrumented footprint (188.2 MB)
+is not compared with the prior uninstrumented windows. Precise candidate-leak
+ownership and longer-cycle behavior remain unverified.
+
 Repeated playback acceptance passes in `/tmp/atv-repeat-lifecycle-ui.log`:
 three cycles use the same long video, reset to start, verify at least 40 seconds
 of playback advancement, return to history and stay foreground for 30 seconds.

@@ -27,7 +27,22 @@ class LivePlayerViewModel {
     }
 
     isolated deinit {
+        stop()
+    }
+
+    private var loadTask: Task<Void, Never>?
+    private var retryTask: Task<Void, Never>?
+    private var stopped = false
+
+    func stop() {
+        stopped = true
+        loadTask?.cancel()
+        retryTask?.cancel()
+        loadTask = nil
+        retryTask = nil
         danMuProvider?.stop()
+        onPluginReady = nil
+        onError = nil
     }
 
     var onPluginReady: (([CommonPlayerPlugin]) -> Void)?
@@ -37,6 +52,7 @@ class LivePlayerViewModel {
     private let debugPlugin = DebugPlugin()
 
     func start() {
+        guard !stopped, loadTask == nil else { return }
         playPlugin.onPlayFail = { [weak self] in
             self?.playerDidFailToPlay()
         }
@@ -46,28 +62,32 @@ class LivePlayerViewModel {
         }
 
         onPluginReady?([playPlugin, debugPlugin])
-        Task { [weak self] in
+        loadTask = Task { [weak self] in
             guard let self else { return }
             do {
                 try await refreshRoomsID()
                 try await initPlayer()
 
                 let danmu = await initDanmu()
+                try Task.checkCancellation()
                 let linePlugin = LineCandidatesPlugin(candidates: playInfos) { [weak self] url in
                     self?.playPlugin.play(urlString: url)
                 }
                 self.onPluginReady?(danmu + [linePlugin])
 
                 if let info = await fetchDespInfo() {
+                    try Task.checkCancellation()
                     let subtitle = "\(room.ownerName)·\(info.parent_area_name) \(info.area_name)"
                     let desp = "\(info.description)\nTags:\(info.tags ?? "")"
                     let infoPlugin = BVideoInfoPlugin(title: info.title, subTitle: subtitle, desp: desp, pic: room.pic, viewPoints: nil)
                     self.onPluginReady?([infoPlugin])
                 } else {
+                    try Task.checkCancellation()
                     let infoPlugin = BVideoInfoPlugin(title: room.title, subTitle: nil, desp: nil, pic: room.pic, viewPoints: nil)
                     self.onPluginReady?([infoPlugin])
                 }
             } catch let err {
+                guard !Task.isCancelled, !stopped else { return }
                 await MainActor.run {
                     self.onError?(String(describing: err))
                 }
@@ -76,7 +96,10 @@ class LivePlayerViewModel {
     }
 
     func playerDidFailToPlay() {
-        Task {
+        guard !stopped else { return }
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            guard let self else { return }
             do {
                 playInfos = Array(playInfos.dropFirst())
                 if playInfos.isEmpty {
@@ -87,13 +110,14 @@ class LivePlayerViewModel {
                         }
                         return
                     }
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
                     try await initPlayer()
                     return
                 } else {
                     try await playFirstInfo()
                 }
             } catch let err {
+                guard !Task.isCancelled, !stopped else { return }
                 await MainActor.run {
                     onError?(err.localizedDescription)
                 }
@@ -119,6 +143,7 @@ class LivePlayerViewModel {
 
     private func refreshRoomsID() async throws {
         let info = try await WebRequest.requestLiveRoomInit(roomID: roomID)
+        try Task.checkCancellation()
         if info.live_status != 1 {
             throw LiveError.noLiving
         }
@@ -129,6 +154,7 @@ class LivePlayerViewModel {
         allPlayInfos = []
 
         let streams = try await WebRequest.requestLiveStreams(roomID: roomID)
+        try Task.checkCancellation()
 
         for stream in streams {
             for content in stream.format {
@@ -162,6 +188,8 @@ class LivePlayerViewModel {
     }
 
     func playFirstInfo() async throws {
+        try Task.checkCancellation()
+        guard !stopped else { throw CancellationError() }
         if let info = playInfos.first {
             Logger.debug("play => \(playInfos)")
             await MainActor.run {
@@ -173,6 +201,7 @@ class LivePlayerViewModel {
     }
 
     @MainActor private func initDanmu() async -> [CommonPlayerPlugin] {
+        guard !Task.isCancelled, !stopped else { return [] }
         danMuProvider = LiveDanMuProvider(roomID: roomID, removeDup: Settings.enableDanmuRemoveDup)
         let danmuPlugin = DanmuViewPlugin(provider: danMuProvider!)
 

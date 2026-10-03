@@ -1,0 +1,47 @@
+require 'open3'
+
+source = File.read(File.expand_path('../BilibiliLive/Module/Live/LivePlayerViewModel.swift', __dir__))
+controller = File.read(File.expand_path('../BilibiliLive/Module/Live/LivePlayerViewController.swift', __dir__))
+stop = source[/    func stop\(\).*?\n    \}/m] or abort 'Missing live stop'
+abort 'Missing live disappearance cleanup' unless controller.include?('if isBeingDismissed { viewModel?.stop() }')
+abort 'Unowned live work' unless source.include?('loadTask = Task { [weak self]') && source.include?('retryTask = Task { [weak self]')
+abort 'Missing cancelled completion guard' unless source.scan('guard !Task.isCancelled, !stopped else { return }').length == 2
+swift = <<~SWIFT
+  import Foundation
+  @MainActor final class Provider {
+      var stops = 0
+      func stop() { stops += 1 }
+  }
+  @MainActor final class Probe {
+      var stopped = false
+      var loadTask: Task<Void, Never>?
+      var retryTask: Task<Void, Never>?
+      var danMuProvider: Provider? = Provider()
+      var onPluginReady: (() -> Void)? = {}
+      var onError: (() -> Void)? = {}
+      #{stop}
+  }
+  struct Check {
+      @MainActor static func main() async {
+          let probe = Probe()
+          let load = Task<Void, Never> { try? await Task.sleep(for: .seconds(60)) }
+          let retry = Task<Void, Never> { try? await Task.sleep(for: .seconds(60)) }
+          probe.loadTask = load
+          probe.retryTask = retry
+          probe.stop()
+          assert(load.isCancelled && retry.isCancelled)
+          assert(probe.stopped && probe.loadTask == nil && probe.retryTask == nil)
+          assert(probe.onPluginReady == nil && probe.onError == nil)
+          assert(probe.danMuProvider?.stops == 1)
+          await load.value
+          await retry.value
+          probe.stop()
+          print("PASS: actual live stop cancels load/retry, disconnects provider and removes callbacks")
+      }
+  }
+  Task { await Check.main(); exit(0) }
+  dispatchMain()
+SWIFT
+output, status = Open3.capture2e('swift', '-swift-version', '6', '-module-cache-path', '/tmp/atv-performance-check-cache', '-', stdin_data: swift)
+puts output
+abort 'FAIL: live lifecycle' unless status.success?

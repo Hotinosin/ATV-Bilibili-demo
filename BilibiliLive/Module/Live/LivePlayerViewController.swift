@@ -16,7 +16,13 @@ class LivePlayerViewController: CommonPlayerViewController {
 
     private var viewModel: LivePlayerViewModel?
     isolated deinit {
+        viewModel?.stop()
         Logger.debug("deinit live player")
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if isBeingDismissed { viewModel?.stop() }
     }
 
     override func viewDidLoad() {
@@ -24,9 +30,7 @@ class LivePlayerViewController: CommonPlayerViewController {
 
         viewModel = LivePlayerViewModel(room: room!)
         viewModel?.onPluginReady = { [weak self] plugins in
-            DispatchQueue.main.async {
-                plugins.forEach { self?.addPlugin(plugin: $0) }
-            }
+            plugins.forEach { self?.addPlugin(plugin: $0) }
         }
 
         viewModel?.onError = { [weak self] in

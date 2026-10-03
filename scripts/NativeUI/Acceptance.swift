@@ -2,6 +2,81 @@ import XCTest
 
 final class Acceptance: XCTestCase {
     @MainActor
+    func testLivePlaybackExit() throws {
+        let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
+        app.launch()
+        XCTAssertTrue(app.buttons["网页端推荐"].waitForExistence(timeout: 20))
+        XCUIRemote.shared.press(.left)
+        focus(app.cells.containing(.staticText, identifier: "关注").firstMatch, in: app)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(app.buttons["正在直播"].waitForExistence(timeout: 10))
+        XCUIRemote.shared.press(.right)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(app.buttons["正在直播"].isSelected)
+        sleep(5)
+        XCUIRemote.shared.press(.down)
+        let room = app.cells.matching(NSPredicate(format: "hasFocus == true")).firstMatch
+        guard room.exists else { throw XCTSkip("No followed live room available") }
+        print("LIVE ROOM\n\(app.debugDescription)")
+        XCUIRemote.shared.press(.select)
+        sleep(15)
+        XCUIRemote.shared.press(.down)
+        sleep(2)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        XCTAssertTrue(app.cells.matching(NSPredicate(format: "label CONTAINS 'Show Danmu'")).firstMatch.exists)
+        XCTAssertEqual(app.state, .runningForeground)
+        print("LIVE PLAYBACK\n\(app.debugDescription)")
+        for _ in 0..<6 {
+            if app.buttons["正在直播"].exists { break }
+            XCUIRemote.shared.press(.menu)
+            sleep(1)
+        }
+        XCTAssertTrue(app.buttons["正在直播"].exists)
+        sleep(15)
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    @MainActor
+    func testPlaybackBackgroundReturn() {
+        let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
+        app.launch()
+        XCTAssertTrue(app.buttons["网页端推荐"].waitForExistence(timeout: 20))
+        XCUIRemote.shared.press(.left)
+        focus(app.cells.containing(.staticText, identifier: "历史").firstMatch, in: app)
+        XCUIRemote.shared.press(.select)
+        sleep(3)
+        let video = app.cells.containing(.staticText, identifier: "在iPhone Duo的现场，我们却想聊聊A20 Pro｜ft.极客湾云飞，虽然但是张黑黑｜2026苹果秋季发布会现场特别播客").firstMatch
+        XCTAssertTrue(video.exists)
+        focus(video, in: app)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == '播放' OR label == '继续播放'")).firstMatch.waitForExistence(timeout: 20))
+        XCUIRemote.shared.press(.select)
+        sleep(10)
+        for _ in 0..<3 {
+            XCUIRemote.shared.press(.home)
+            guard app.wait(for: .runningBackground, timeout: 15) else {
+                XCTFail("Home did not background the application")
+                return
+            }
+            app.activate()
+            guard app.wait(for: .runningForeground, timeout: 20) else {
+                add(XCTAttachment(screenshot: XCUIScreen.main.screenshot()))
+                XCTFail("Application did not return to foreground")
+                return
+            }
+            XCUIRemote.shared.press(.down)
+            sleep(1)
+            XCTAssertTrue(app.otherElements["AXElapsedTime"].exists)
+        }
+        print("BACKGROUND RETURN\n\(app.debugDescription)")
+        for _ in 0..<6 {
+            if app.buttons["网页端推荐"].exists { break }
+            XCUIRemote.shared.press(.menu)
+            sleep(1)
+        }
+    }
+
+    @MainActor
     func testOrdinaryDanmuWithoutMask() {
         let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
         app.launch()

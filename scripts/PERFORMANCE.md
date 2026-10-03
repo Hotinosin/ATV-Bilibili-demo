@@ -45,6 +45,15 @@ No list-length limit or new long-lived identifier cache was introduced.
 
 ## Pending measurement / optimization
 
+2026-10-03 post-NIO idle sample: the installed Release simulator app was left on
+the recommendation page for 180.6 seconds. `/tmp/atv-nio-idle-resources.csv`
+records 138.27 MB initial RSS and 140.52 MB final RSS; after 20 seconds the range
+was 139.70-140.52 MB and sampled CPU 0.4-1.6%. This small increase is recorded,
+not classified as a leak or a performance improvement. It is an unprofiled
+simulator process sample, not physical-device footprint or long-duration idle
+coverage. Physical-device installation and phone casting acceptance still require
+an approved deployment and sender participation.
+
 2026-10-03 Swift 6 acceptance: fixed long-video playback advanced at least 550
 seconds during a ten-minute simulator run (`/tmp/atv-long-profile-ui.log`).
 Instrumented process samples (`/tmp/atv-long-profile-resources.csv`) fell from

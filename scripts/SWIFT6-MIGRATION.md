@@ -15,6 +15,27 @@
 Latest status (2026-10-03; supersedes historical in-progress notes below):
 The phase audit below is authoritative; older status paragraphs record the migration history, not outstanding work that has already been validated.
 
+Final evidence reconciliation (2026-10-03): the production source/package/project
+diff from 6a3ddc1 to a9913fb is empty; subsequent commits contain acceptance checks
+and records only. The NIO Debug/Release simulator and device Release logs remain
+applicable and report only the unused AppIntents extraction notice. The combined
+`/tmp/atv-nio-ui.log` is **not** a fully passing run: history resume, live exit,
+playback navigation and season navigation pass, while the background test fails
+on a missing old fixture. Its corrected targeted rerun passes in
+`/tmp/atv-nio-background-current.log`. Ten-cycle acceptance and post-run NVA/HTTP
+checks are recorded below. No tracked build/profile/user-state artifacts were
+found in the current audit.
+
+Unclosed acceptance requirements: actual mobile discovery/casting/control,
+physical-device sustained playback (updates currently deferred by the user),
+real QR authentication/token refresh, chapter-rich real-network playback, live
+decoded-frame continuity under pressure, and allocation-candidate attribution.
+An anonymous three-candidate chapter lookup returned empty lists; one candidate
+also returned an empty list on the application's WBI player endpoint. Those
+responses do not establish authenticated chapter absence. A confirmed chapter
+fixture has been requested. Deterministic checks are not substitutes for these
+external requirements; the full goal is not complete.
+
 | Phase | Current evidence | Result |
 | --- | --- | --- |
 | 1: mask/video/live workers | Swift 6 builds, production worker/lifecycle checks, ordinary-danmaku and disabled-danmaku ten-minute playback, live entry/exit and ten-minute foreground/clock observation | Covered simulator gates passed; decoded live-frame continuity under pressure and physical-device coverage remain unverified |

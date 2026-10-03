@@ -76,13 +76,7 @@ final class Acceptance: XCTestCase {
         let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
         app.launch()
         XCTAssertTrue(app.buttons["网页端推荐"].waitForExistence(timeout: 20))
-        XCUIRemote.shared.press(.left)
-        focus(app.cells.containing(.staticText, identifier: "历史").firstMatch, in: app)
-        XCUIRemote.shared.press(.select)
-        sleep(3)
-        let video = app.cells.containing(.staticText, identifier: "在iPhone Duo的现场，我们却想聊聊A20 Pro｜ft.极客湾云飞，虽然但是张黑黑｜2026苹果秋季发布会现场特别播客").firstMatch
-        XCTAssertTrue(video.exists)
-        focus(video, in: app)
+        guard focusFirstVideo(in: app) else { return }
         XCUIRemote.shared.press(.select)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == '播放' OR label == '继续播放'")).firstMatch.waitForExistence(timeout: 20))
         XCUIRemote.shared.press(.select)

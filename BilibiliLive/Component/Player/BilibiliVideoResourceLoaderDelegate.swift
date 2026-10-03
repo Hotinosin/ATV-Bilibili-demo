@@ -8,7 +8,7 @@
 
 import Alamofire
 import AVFoundation
-import Swifter
+import BiliNetwork
 import SwiftyJSON
 import UIKit
 import Synchronization
@@ -529,8 +529,10 @@ private extension BilibiliVideoResourceLoaderDelegate {
                         let vtt = BVideoUrlUtils.convertToVTT(subtitle: content)
                         subtitles.withLock { $0[req] = vtt }
                     }
+                    var redirectComponents = URLComponents(string: "http://127.0.0.1:\(httpPort)/subtitle")
+                    redirectComponents?.queryItems = [URLQueryItem(name: "u", value: req)]
                     guard httpPort > 0,
-                          let redirectURL = URL(string: "http://127.0.0.1:\(httpPort)/subtitle?u=" + url)
+                          let redirectURL = redirectComponents?.url
                     else { throw URLError(.badURL) }
                     let redirectRequest = URLRequest(url: redirectURL)
                     let redirectResponse = HTTPURLResponse(url: redirectURL, statusCode: 302, httpVersion: nil, headerFields: nil)
@@ -552,8 +554,7 @@ private extension BilibiliVideoResourceLoaderDelegate {
     func bindHttpServer() {
         httpServer["/subtitle"] = { [weak self] req in
             if let url = req.queryParams.first(where: { $0.0 == "u" })?.1 {
-                let req = url.removingPercentEncoding ?? url
-                if let content = self?.subtitles.withLock({ $0[req] }) {
+                if let content = self?.subtitles.withLock({ $0[url] }) {
                     return HttpResponse.ok(.text(content))
                 }
             }

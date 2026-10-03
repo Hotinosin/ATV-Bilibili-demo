@@ -8,7 +8,7 @@
 import CocoaAsyncSocket
 import CoreMedia
 import Foundation
-import Swifter
+import BiliNetwork
 import SwiftyJSON
 import UIKit
 

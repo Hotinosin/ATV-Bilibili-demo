@@ -313,7 +313,20 @@ final class Acceptance: XCTestCase {
 
     @MainActor
     func testRepeatedPlaybackLifecycle() {
+        checkRepeatedPlaybackLifecycle(recordAllocationStacks: false)
+    }
+
+    @MainActor
+    func testRepeatedPlaybackAllocationStacks() {
+        checkRepeatedPlaybackLifecycle(recordAllocationStacks: true)
+    }
+
+    @MainActor
+    private func checkRepeatedPlaybackLifecycle(recordAllocationStacks: Bool) {
         let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
+        if recordAllocationStacks {
+            app.launchEnvironment["MallocStackLogging"] = "1"
+        }
         app.launch()
         guard app.buttons["网页端推荐"].waitForExistence(timeout: 20) else {
             XCTFail("Initial recommendation page missing")

@@ -45,6 +45,24 @@ No list-length limit or new long-lived identifier cache was introduced.
 
 ## Pending measurement / optimization
 
+Allocation-stack follow-up passes the same three-cycle test in
+`/tmp/atv-repeat-stacks-ui.log`. Only its independent diagnostic entry enables
+MallocStackLogging; ordinary lifecycle/performance tests leave it disabled.
+Same-process no-content graphs were captured before playback and after all exits
+(`/tmp/atv-stacks-{initial,final}.memgraph`). Unlike the earlier graph, these
+contain symbolized allocation stacks. Offline final analysis reports 12588
+candidate leaks / 4041088 bytes; the diff's unique entries are in
+`/tmp/atv-stacks-leak-diff.log` (the process total is not claimed as a net delta).
+One 512 KiB candidate stack passes through retrievePNGData and Foundation's
+Data bridging copy. Its trace finds zero reference roots
+(`/tmp/atv-stacks-png-trace.log`); this is not a proven application ownership
+cycle. Both callers were inspected: AVKit artwork metadata and chapter artwork.
+The heap diff again lists no named player/detail/resource-loader/mask/comment
+controllers or BVideo plugin instances after exit. System-render/text/audio
+candidates also occur, and candidate counts alone do not justify production
+changes. Isolated PNG/metadata reproduction and longer-cycle attribution remain
+pending. The instrumented 246.3 MB footprint is not a performance comparison.
+
 Leaks diagnostic follow-up: the current same-process three-cycle UI test passes
 with the analyzer attached (`/tmp/atv-repeat-leaks-ui.log`). xctrace completed
 360 seconds but crashed while saving, with NSRangeException in XRSharingArchiver

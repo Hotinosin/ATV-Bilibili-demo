@@ -316,6 +316,16 @@ final class Acceptance: XCTestCase {
         let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
         app.launch()
         XCTAssertTrue(app.buttons["网页端推荐"].waitForExistence(timeout: 20))
+        guard focusLongVideo(in: app) else { return }
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == '播放' OR label == '继续播放'")).firstMatch.waitForExistence(timeout: 20))
+        XCUIRemote.shared.press(.select)
+        sleep(10)
+        checkPlaybackSoak(in: app)
+    }
+
+    @MainActor
+    private func focusLongVideo(in app: XCUIApplication) -> Bool {
         XCUIRemote.shared.press(.left)
         let history = app.cells.containing(.staticText, identifier: "历史").firstMatch
         XCTAssertTrue(history.waitForExistence(timeout: 5))
@@ -327,12 +337,13 @@ final class Acceptance: XCTestCase {
             if longVideo.exists { break }
             XCUIRemote.shared.press(.down)
         }
-        XCTAssertTrue(longVideo.exists)
+        guard longVideo.exists else { XCTFail("Long video fixture missing"); return false }
         focus(longVideo, in: app)
-        XCUIRemote.shared.press(.select)
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == '播放' OR label == '继续播放'")).firstMatch.waitForExistence(timeout: 20))
-        XCUIRemote.shared.press(.select)
-        sleep(10)
+        return longVideo.hasFocus
+    }
+
+    @MainActor
+    private func checkPlaybackSoak(in app: XCUIApplication) {
         do { try seekFixtureToStart() } catch {
             XCTFail("Unable to reset fixed fixture: \(error)")
             return
@@ -468,10 +479,20 @@ final class Acceptance: XCTestCase {
 
     @MainActor
     func testPlaybackNavigation() {
+        checkPlaybackNavigation(observationSeconds: 0)
+    }
+
+    @MainActor
+    func testCommentMemoryNavigation() {
+        checkPlaybackNavigation(observationSeconds: 90)
+    }
+
+    @MainActor
+    private func checkPlaybackNavigation(observationSeconds: UInt32) {
         let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
         app.launch()
         XCTAssertTrue(app.buttons["网页端推荐"].waitForExistence(timeout: 20))
-        guard focusFirstVideo(in: app) else { return }
+        guard observationSeconds > 0 ? focusLongVideo(in: app) : focusFirstVideo(in: app) else { return }
         XCUIRemote.shared.press(.select)
         let play = app.staticTexts.matching(NSPredicate(format: "label == '播放' OR label == '继续播放'")).firstMatch
         XCTAssertTrue(play.waitForExistence(timeout: 20))
@@ -479,13 +500,24 @@ final class Acceptance: XCTestCase {
         XCUIRemote.shared.press(.select)
         sleep(8)
         XCTAssertEqual(app.state, .runningForeground)
+        if observationSeconds > 0 {
+            do { try seekFixtureToStart() } catch {
+                XCTFail("Unable to reset comment fixture: \(error)")
+                return
+            }
+            print("MEMORY STAGE playback \(Date().timeIntervalSince1970)")
+            sleep(observationSeconds)
+        }
         XCUIRemote.shared.press(.down)
         sleep(2)
         XCUIRemote.shared.press(.down)
         sleep(1)
         print("PLAYBACK\n\(app.debugDescription)")
         let comments = app.cells.containing(.staticText, identifier: "评论").firstMatch
-        XCTAssertTrue(comments.waitForExistence(timeout: 5))
+        guard comments.waitForExistence(timeout: 5) else {
+            XCTFail("Comment tab missing")
+            return
+        }
         focus(comments, in: app)
         XCUIRemote.shared.press(.select)
         XCUIRemote.shared.press(.down)
@@ -493,17 +525,57 @@ final class Acceptance: XCTestCase {
         print("COMMENTS\n\(app.debugDescription)")
         let comment = app.buttons.matching(NSPredicate(format: "hasFocus == true AND value CONTAINS '点赞'")).firstMatch
         XCTAssertTrue(comment.exists)
+        if observationSeconds > 0 {
+            print("MEMORY STAGE comments \(Date().timeIntervalSince1970)")
+            // AVKit hides the info panel when idle; keep the measured surface visible.
+            for _ in 0..<(observationSeconds / 15) {
+                sleep(15)
+                XCUIRemote.shared.press(.down)
+                XCUIRemote.shared.press(.up)
+                guard comment.exists else {
+                    XCTFail("Comment panel lost focus during observation")
+                    return
+                }
+            }
+            XCTAssertEqual(app.state, .runningForeground)
+        }
         XCUIRemote.shared.press(.select)
         sleep(1)
         XCTAssertEqual(app.state, .runningForeground)
-        XCTAssertTrue(app.staticTexts["评论详情"].exists)
+        guard app.staticTexts["评论详情"].waitForExistence(timeout: 5) else {
+            XCTFail("Comment detail did not open")
+            return
+        }
         print("COMMENT DETAIL\n\(app.debugDescription)")
+        if observationSeconds > 0 {
+            print("MEMORY STAGE detail \(Date().timeIntervalSince1970)")
+            sleep(observationSeconds)
+            XCTAssertEqual(app.state, .runningForeground)
+        }
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.lifetime = .keepAlways
         add(screenshot)
         XCUIRemote.shared.press(.menu)
         XCUIRemote.shared.press(.menu)
         XCTAssertEqual(app.state, .runningForeground)
+        if observationSeconds > 0 {
+            print("MEMORY STAGE return \(Date().timeIntervalSince1970)")
+            sleep(observationSeconds)
+            XCTAssertEqual(app.state, .runningForeground)
+            let origin = app.buttons["历史记录"]
+            for _ in 0..<6 {
+                if origin.exists { break }
+                XCUIRemote.shared.press(.menu)
+                if origin.waitForExistence(timeout: 3) { break }
+            }
+            guard origin.exists else {
+                XCTFail("Playback did not return to the history page")
+                return
+            }
+            print("MEMORY STAGE exit \(Date().timeIntervalSince1970)")
+            sleep(30)
+            XCTAssertEqual(app.state, .runningForeground)
+        }
     }
 
     @MainActor

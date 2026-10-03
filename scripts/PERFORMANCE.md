@@ -45,6 +45,27 @@ No list-length limit or new long-lived identifier cache was introduced.
 
 ## Pending measurement / optimization
 
+Comment-panel observation passes in `/tmp/atv-comment-memory-history-ui.log`:
+the fixed long history video is reset through NVA, then playback, comment list,
+detail and return each remain foreground for 90 seconds. Remote down/up keeps
+AVKit's list visible; detail existence and return to the actual history tab are
+asserted. Footprint samples after the first 15 seconds of each stage measured
+playback mean 237.2 MB (17 samples), list 244.4 MB (16), detail 256.9 MB (15),
+return 243.4 MB (16), and exit 174 MB (3). Exit CPU samples were 0.6-0.8%.
+Logs are `/tmp/atv-comment-memory-history-{footprint.log,resources.csv}`.
+These are whole-process sequential observations, not allocation attribution or
+an isolated UI before/after benchmark; video buffers/cache activity can change.
+Repeated-cycle retention and detailed allocation attribution remain unverified.
+Earlier attempts are not counted: idle AVKit hid the panel, a random short video
+ended, and a fixed-video attempt incorrectly expected the recommendation tab
+instead of history and over-pressed Menu into the background. The accepted test
+uses the fixed long fixture, keeps the list active and stops at the history tab.
+No production cache/quality change was made to manufacture lower measurements.
+The original fast navigation mode also passes after helper extraction in
+`/tmp/atv-comment-memory-fast-navigation.log`. The fixed-entry helper is reused
+by the existing soak test; its earlier ten-minute results are not presented as
+a new run after this test-only extraction.
+
 Current ordinary-danmaku-on follow-up passes the fixed-start ten-minute
 playback/exit test in `/tmp/atv-memory-after-danmu-fixed.log`. The clone's actual
 preferences were checked as danmuStatus=true and danmuMask=false. During test
@@ -78,7 +99,8 @@ window, 20 footprint samples per version measured before 267-321 MB (mean
 298.5 MB), after 224-235 MB (mean 229.8 MB). Current footprint fell to about
 166 MB after exit. This single fixture with both danmaku and masking disabled
 does not reproduce a migration memory regression; it is not a general performance
-gain claim. Ordinary-danmaku-on and comment-panel comparisons remain pending.
+gain claim. Ordinary-danmaku-on results and current comment-panel observation
+are recorded above; isolated allocation attribution remains pending.
 Footprint collection started at different offsets, so initial samples alone
 must not be used for comparison.
 

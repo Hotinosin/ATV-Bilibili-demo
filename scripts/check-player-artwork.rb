@@ -4,16 +4,50 @@ require 'tmpdir'
 source = File.read(File.expand_path('../BilibiliLive/Component/Player/AVPlayerMetaUtils.swift', __dir__))
 method = source[/    nonisolated static func makeArtwork\(.*?\n    \}/m] or abort 'FAIL: nonisolated artwork boundary missing'
 metadata = source[/    static func createMetadataItem.*?\n    \}/m] or abort 'FAIL: metadata helper missing'
+kingfisher = ARGV.include?('--kingfisher')
+products = ENV.fetch('ATV_KINGFISHER_PRODUCTS') if kingfisher
+bridge = ''
+cache_check = ''
+if kingfisher
+  root = File.expand_path('..', __dir__)
+  image_source = File.read("#{root}/BilibiliLive/Component/Video/Plugins/BVideoInfoPlugin.swift")
+  token = File.read("#{root}/BilibiliLive/Request/WebRequest.swift")[/final class RequestCancellation:.*?\n}\n/m]
+  bridge = "import Kingfisher\nimport Synchronization\n#{token}\n#{image_source[image_source.index('extension KingfisherManager {')..]}"
+  cache_check = <<~SWIFT
+      let cache = ImageCache(name: UUID().uuidString)
+      let manager = KingfisherManager(downloader: .default, cache: cache)
+      let url = URL(string: "https://example.invalid/artwork-check.png")!
+      let size = CGSize(width: 640, height: 360)
+      let image = UIGraphicsImageRenderer(size: size).image { context in
+          UIColor.red.setFill()
+          context.fill(CGRect(origin: .zero, size: size))
+      }
+      cache.store(image, forKey: url.absoluteString,
+                  processorIdentifier: DownsamplingImageProcessor(size: size).identifier, toDisk: false)
+      manager.defaultOptions = [.onlyFromCache]
+      for _ in 0..<100 {
+          let data = try! await manager.retrievePNGData(url: url, size: size)!
+          let item = Probe.createMetadataItem(for: .commonIdentifierArtwork, value: data)!
+          let loaded = try! await item.load(.dataValue)
+          assert(loaded == data)
+          assert(UIImage(data: data)?.cgImage?.width == image.cgImage?.width)
+      }
+      cache.clearMemoryCache()
+      print("PASS: 100 actual Kingfisher memory-cache PNG/metadata round trips, network disabled; not a buffer-leak detector")
+  SWIFT
+end
 swift = <<~SWIFT
   import AVKit
   import UIKit
   import MediaPlayer
+  #{bridge}
   enum Probe {
   #{method}
   #{metadata}
   }
   @main struct Check {
       @MainActor static func main() async {
+          #{cache_check}
           for _ in 0..<100 {
               weak var releasedMetadata: AVMetadataItem?
               weak var releasedArtwork: MPMediaItemArtwork?
@@ -61,6 +95,7 @@ Dir.mktmpdir('atv-artwork-') do |dir|
   binary = "#{dir}/check"
   args = ['xcrun', 'swiftc', '-swift-version', '6', '-parse-as-library', '-sdk', sdk.strip,
           '-target', 'arm64-apple-tvos18.6-simulator', '-module-cache-path', '/tmp/atv-performance-check-cache']
+  args += ['-I', products, "#{products}/Kingfisher.o"] if kingfisher
   args += ARGV.include?('--simulator') ? ['-o', binary, '-'] : ['-c', '-o', "#{dir}/check.o", '-']
   output, status = Open3.capture2e({ 'SDKROOT' => sdk.strip }, *args, stdin_data: swift)
   puts output unless output.empty?

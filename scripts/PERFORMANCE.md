@@ -239,5 +239,14 @@ are not covered by this result. No before/after improvement percentage is claime
   only after checking deployment compatibility.
 
 No memory-growth root cause or percentage improvement has been established yet.
+On 2026-10-03, the user deferred physical-device App updates; continue automatic
+checks without installing on the Apple TV. Physical/mobile acceptance remains open.
+The artwork check now supports `--simulator --kingfisher` with
+`ATV_KINGFISHER_PRODUCTS` pointing to built simulator products. It links the actual
+Kingfisher module/object and extracts the production PNG bridge and cancellation
+token. An isolated cache, with network retrieval disabled, passed 100 cache-hit
+PNG/AVMetadataItem round trips. The original native artwork check also passed.
+This is functional/ownership-boundary coverage, not a raw Data-buffer leak test;
+the earlier allocation-stack candidate has not been explained or fixed.
 Only pursue necessary changes with evidence of useful performance benefit; language
 feature migrations and low-impact micro-optimizations are not goals by themselves.

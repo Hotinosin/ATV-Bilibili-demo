@@ -99,6 +99,9 @@ fastlane/README.md
 *.mobileprovision
 *.xcresult
 *.log
+*.xcarchive
+*.trace
+*.ips
 
 # Duplicate source images; app assets already contain identical copies.
 /2 2.jpg

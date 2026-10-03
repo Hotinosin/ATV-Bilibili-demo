@@ -239,6 +239,13 @@ are not covered by this result. No before/after improvement percentage is claime
   only after checking deployment compatibility.
 
 No memory-growth root cause or percentage improvement has been established yet.
+Ten same-process ordinary-video playback/exit cycles passed on the independent
+Release simulator fixture in 1123 seconds (`/tmp/atv-extended-lifecycle-ui.log`).
+Each verified at least 40 seconds of playback advancement and return to history.
+Matched 15-30-second exit footprint windows (three samples each) measured
+180/186/191/179/179/180/181/180/181/186 MB. This fixture shows a fall after the
+initial rise, not persistent monotonic growth. It does not establish a universal
+plateau, rule out raw-buffer leaks, or measure a migration performance gain.
 On 2026-10-03, the user deferred physical-device App updates; continue automatic
 checks without installing on the Apple TV. Physical/mobile acceptance remains open.
 The artwork check now supports `--simulator --kingfisher` with

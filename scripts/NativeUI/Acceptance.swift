@@ -322,7 +322,12 @@ final class Acceptance: XCTestCase {
     }
 
     @MainActor
-    private func checkRepeatedPlaybackLifecycle(recordAllocationStacks: Bool) {
+    func testExtendedPlaybackLifecycle() {
+        checkRepeatedPlaybackLifecycle(recordAllocationStacks: false, cycles: 10)
+    }
+
+    @MainActor
+    private func checkRepeatedPlaybackLifecycle(recordAllocationStacks: Bool, cycles: Int = 3) {
         let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
         if recordAllocationStacks {
             app.launchEnvironment["MallocStackLogging"] = "1"
@@ -334,7 +339,7 @@ final class Acceptance: XCTestCase {
         }
         print("CYCLE STAGE initial \(Date().timeIntervalSince1970)")
         sleep(30)
-        for cycle in 1...3 {
+        for cycle in 1...cycles {
             guard focusLongVideo(in: app) else { return }
             XCUIRemote.shared.press(.select)
             let play = app.staticTexts.matching(NSPredicate(format: "label == '播放' OR label == '继续播放'")).firstMatch

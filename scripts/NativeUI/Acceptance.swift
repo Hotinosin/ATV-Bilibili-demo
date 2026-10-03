@@ -312,6 +312,58 @@ final class Acceptance: XCTestCase {
     }
 
     @MainActor
+    func testRepeatedPlaybackLifecycle() {
+        let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
+        app.launch()
+        guard app.buttons["网页端推荐"].waitForExistence(timeout: 20) else {
+            XCTFail("Initial recommendation page missing")
+            return
+        }
+        print("CYCLE STAGE initial \(Date().timeIntervalSince1970)")
+        sleep(30)
+        for cycle in 1...3 {
+            guard focusLongVideo(in: app) else { return }
+            XCUIRemote.shared.press(.select)
+            let play = app.staticTexts.matching(NSPredicate(format: "label == '播放' OR label == '继续播放'")).firstMatch
+            guard play.waitForExistence(timeout: 20) else {
+                XCTFail("Playback action missing in cycle \(cycle)")
+                return
+            }
+            XCUIRemote.shared.press(.select)
+            sleep(8)
+            do { try seekFixtureToStart() } catch {
+                XCTFail("Unable to reset cycle \(cycle): \(error)")
+                return
+            }
+            XCUIRemote.shared.press(.down)
+            sleep(2)
+            let elapsed = app.otherElements["AXElapsedTime"]
+            guard elapsed.exists else { XCTFail("Playback time missing"); return }
+            func seconds(_ value: String) -> Int {
+                value.split(separator: ":").reduce(0) { $0 * 60 + (Int($1) ?? 0) }
+            }
+            let start = seconds(elapsed.label)
+            guard start <= 15 else { XCTFail("Cycle did not reset to start"); return }
+            print("CYCLE STAGE play\(cycle) \(Date().timeIntervalSince1970)")
+            sleep(45)
+            XCTAssertEqual(app.state, .runningForeground)
+            XCUIRemote.shared.press(.down)
+            guard elapsed.waitForExistence(timeout: 5) else { XCTFail("Playback time disappeared"); return }
+            XCTAssertGreaterThanOrEqual(seconds(elapsed.label) - start, 40)
+            let origin = app.buttons["历史记录"]
+            for _ in 0..<6 {
+                if origin.exists { break }
+                XCUIRemote.shared.press(.menu)
+                if origin.waitForExistence(timeout: 3) { break }
+            }
+            guard origin.exists else { XCTFail("Cycle did not return to history"); return }
+            print("CYCLE STAGE idle\(cycle) \(Date().timeIntervalSince1970)")
+            sleep(30)
+            XCTAssertEqual(app.state, .runningForeground)
+        }
+    }
+
+    @MainActor
     func testPlaybackSoak() {
         let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
         app.launch()

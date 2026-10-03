@@ -45,6 +45,17 @@ No list-length limit or new long-lived identifier cache was introduced.
 
 ## Pending measurement / optimization
 
+Repeated playback acceptance passes in `/tmp/atv-repeat-lifecycle-ui.log`:
+three cycles use the same long video, reset to start, verify at least 40 seconds
+of playback advancement, return to history and stay foreground for 30 seconds.
+The app is launched once and PID 34886 remains the sampled process. During
+each exit's 15-30s window, three footprint samples measured 172, 177 and 183 MB
+respectively. This small stepwise retention is an observation requiring follow-up,
+not a proven leak or a resolved issue. The initial recommendation sample was
+88 MB but represents a different, unwarmed page and is not a release target.
+Baseline cycle comparison, more cycles and allocation attribution remain pending.
+Artifacts: `/tmp/atv-repeat-lifecycle-{footprint.log,resources.csv}`.
+
 Comment-panel observation passes in `/tmp/atv-comment-memory-history-ui.log`:
 the fixed long history video is reset through NVA, then playback, comment list,
 detail and return each remain foreground for 90 seconds. Remote down/up keeps

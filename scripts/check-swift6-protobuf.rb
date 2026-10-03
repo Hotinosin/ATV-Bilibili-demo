@@ -3,14 +3,14 @@ require 'tmpdir'
 
 root = File.expand_path('..', __dir__)
 products = ENV.fetch('ATV_BUILD_PRODUCTS', '/tmp/atv-performance-release/Build/Products/Release-appletvsimulator')
-source = File.read("#{root}/BilibiliLive/Request/dm.pb.swift")
-view = File.read("#{root}/BilibiliLive/Request/dmView.pb.swift")
-config = view[/struct DanmuWebPlayerConfig \{.*?\n}/m] or abort 'FAIL: player config missing'
-setters = config.scan(/set \{ ([^}]+) \}/).flatten
-abort 'FAIL: protobuf storage mutation bypasses copy-on-write' unless setters.length == 23 && setters.all? { |body| body.start_with?('_uniqueStorage().') }
+source = File.read(ENV.fetch('ATV_DM_SOURCE', "#{root}/BilibiliLive/Request/dm.pb.swift"))
+view = File.read(ENV.fetch('ATV_DM_VIEW_SOURCE', "#{root}/BilibiliLive/Request/dmView.pb.swift"))
+config = view[/struct DanmuWebPlayerConfig[^\n]*\{.*?\n}/m] or abort 'FAIL: player config missing'
+setters = config.scan(/set \{\s*([^}]+)\}/).flatten
+abort 'FAIL: protobuf storage mutation bypasses copy-on-write' unless setters.length == 23 && setters.all? { |body| body.strip.start_with?('_uniqueStorage().') }
 # The version sentinel is fileprivate in each production source file.
 source += view.gsub('_GeneratedWithProtocGenSwiftVersion', '_GeneratedViewWithProtocGenSwiftVersion')
-swift = source + <<~SWIFT
+swift = "import Foundation\n" + source + <<~SWIFT
   @main struct Check {
       static func main() throws {
           assert(DmColorfulType.allCases == [.noneType, .vipGradualColor])
@@ -22,6 +22,13 @@ swift = source + <<~SWIFT
           original.idStr = "123"
           original.animation = "effect"
           original.colorful = .vipGradualColor
+          // Independent wire fixture: animation=22, colorful=24, unknown field=127.
+          let fixture = Data([0xb2, 0x01, 0x01, 0x41, 0xc0, 0x01, 0xe1, 0xd4, 0x03, 0xf8, 0x07, 0x07])
+          let wire = try DanmakuElem(serializedBytes: fixture)
+          assert(wire.animation == "A" && wire.colorful == .vipGradualColor)
+          assert(!wire.unknownFields.data.isEmpty)
+          let wireCopy = try DanmakuElem(serializedBytes: wire.serializedData())
+          assert(wireCopy == wire)
           let data = try original.serializedData()
           var copy = try DanmakuElem(serializedBytes: data)
           assert(copy == original)

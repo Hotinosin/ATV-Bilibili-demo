@@ -2,9 +2,16 @@ require 'open3'
 require 'tmpdir'
 
 root = File.expand_path('..', __dir__)
+menu = File.read("#{root}/BilibiliLive/Component/Player/Plugins/DanmuViewPlugin.swift")
+abort 'FAIL: danmu settings must use nested menus' if menu.include?('.displayInline')
+abort 'FAIL: mask toggle missing from playback menu' unless menu.include?('children: [visibility, mask, area, duration, filter]')
+abort 'FAIL: second-level choices must use native menus' unless menu.include?('UIMenu(title: "弹幕显示范围", options: [.singleSelection]')
 sources = %w[Component/Player/Plugins/CommonPlayerPlugin.swift Component/Video/MaskProvider/MaskProvider.swift Component/Player/Plugins/MaskViewPugin.swift].map { |path| File.read("#{root}/BilibiliLive/#{path}") }.join("\n")
 swift = <<~SWIFT
   import Combine
+  enum Settings {
+      nonisolated(unsafe) static var danmuMask = true
+  }
   @MainActor final class Defaults {
       static let shared = Defaults()
       @Published var showDanmu = true
@@ -30,11 +37,15 @@ swift = <<~SWIFT
           plugin!.playerDidChange(player: first)
           let stops = provider.stops
           plugin!.playerDidChange(player: second)
-          assert(provider.starts == 2 && provider.stops == stops + 1)
+          assert(provider.starts == 2 && provider.stops > stops)
+          Settings.danmuMask = false
+          plugin!.playerDidChange(player: first)
+          assert(provider.starts == 2)
+          let finalStops = provider.stops
           view.layer.mask = CALayer()
           weak let released = plugin
           plugin = nil
-          assert(released == nil && provider.stops == stops + 2 && view.layer.mask == nil)
+          assert(released == nil && provider.stops == finalStops + 1 && view.layer.mask == nil)
           print("PASS: actual mask plugin switches players and cleans up on isolated teardown")
       }
   }

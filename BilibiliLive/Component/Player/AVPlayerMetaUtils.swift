@@ -6,10 +6,20 @@
 //
 
 import AVKit
+import AudioToolbox
 import Kingfisher
 import MediaPlayer
 
 enum AVPlayerMetaUtils {
+    static func audioFormatLabel(for name: String?, mediaSubTypes: [UInt32] = []) -> String? {
+        let name = name?.lowercased() ?? ""
+        if name.contains("flac") || mediaSubTypes.contains(kAudioFormatFLAC) { return "Hi-Res 无损" }
+        if name.contains("atmos") { return "Dolby Atmos" }
+        if name.contains("dolby") || name.contains("ec-3") || name.contains("ac-3") ||
+            mediaSubTypes.contains(kAudioFormatEnhancedAC3) || mediaSubTypes.contains(kAudioFormatAC3) { return "Dolby Audio" }
+        return nil
+    }
+
     @MainActor
     static func setTextInfo(title: String?, subTitle: String?, desp: String?, player: AVPlayer) {
         let desp = desp?.components(separatedBy: "\n").joined(separator: " ")

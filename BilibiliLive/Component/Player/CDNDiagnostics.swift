@@ -39,20 +39,20 @@ enum CDNDiagnostics {
     /// 起播择优：小样本，控制在几百毫秒级，不拖慢起播
     private static let quickProbeBytes = 256 * 1024
 
-    private static let session: Session = {
+    private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 15
         config.headers = HTTPHeaders(["User-Agent": Keys.userAgent])
-        return Session(configuration: config)
+        return URLSession(configuration: config)
     }()
 
-    private static let quickSession: Session = {
+    private static let quickSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 3
         config.timeoutIntervalForResource = 4
         config.headers = HTTPHeaders(["User-Agent": Keys.userAgent])
-        return Session(configuration: config)
+        return URLSession(configuration: config)
     }()
 
     /// 逐个实测所有候选，返回原始结果供调用方自行判断（如运行时健康检测比较吞吐）。
@@ -85,7 +85,7 @@ enum CDNDiagnostics {
         return text
     }
 
-    private static func probeAll(urls: [String], bytes: Int, session: Session) async -> [ProbeResult] {
+    private static func probeAll(urls: [String], bytes: Int, session: URLSession) async -> [ProbeResult] {
         var results = [ProbeResult]()
         for url in urls {
             results.append(await probe(url: url, bytes: bytes, session: session))
@@ -93,30 +93,46 @@ enum CDNDiagnostics {
         return results
     }
 
-    private static func probe(url: String, bytes: Int, session: Session) async -> ProbeResult {
-        let response = await session.request(url, headers: [
-            "Range": "bytes=0-\(bytes - 1)",
-            "Referer": Keys.referer,
-        ]).serializingData().response
-
+    private static func probe(url: String, bytes: Int, session: URLSession) async -> ProbeResult {
+        let start = Date()
         var setupTime: TimeInterval = 0
-        var transferTime = response.metrics?.taskInterval.duration ?? 0
-        if let metrics = response.metrics?.transactionMetrics.last,
-           let fetchStart = metrics.fetchStartDate,
-           let responseStart = metrics.responseStartDate,
-           let responseEnd = metrics.responseEndDate
-        {
-            setupTime = responseStart.timeIntervalSince(fetchStart)
-            transferTime = responseEnd.timeIntervalSince(responseStart)
-        }
-
-        switch response.result {
-        case let .success(data):
-            return ProbeResult(url: url, bytes: data.count,
-                               transferTime: transferTime, setupTime: setupTime, error: nil)
-        case let .failure(error):
+        do {
+            guard bytes > 0, let requestURL = URL(string: url) else { throw URLError(.badURL) }
+            var request = URLRequest(url: requestURL)
+            request.setValue("bytes=0-\(bytes - 1)", forHTTPHeaderField: "Range")
+            request.setValue(Keys.referer, forHTTPHeaderField: "Referer")
+            let (stream, response) = try await session.bytes(for: request)
+            defer { stream.task.cancel() }
+            guard let response = response as? HTTPURLResponse, response.statusCode == 206,
+                  let contentRange = response.value(forHTTPHeaderField: "Content-Range"),
+                  contentRange.hasPrefix("bytes 0-")
+            else { throw URLError(.badServerResponse) }
+            let range = contentRange.dropFirst("bytes 0-".count).split(separator: "/", omittingEmptySubsequences: false)
+            guard range.count == 2, let end = Int(range[0]), end >= 0, end < bytes else {
+                throw URLError(.badServerResponse)
+            }
+            let expected = end + 1
+            let total = Int(range[1])
+            guard (range[1] == "*" && expected == bytes) ||
+                    (total.map { $0 >= expected && expected == min(bytes, $0) } ?? false),
+                  response.expectedContentLength == -1 || response.expectedContentLength == Int64(expected)
+            else { throw URLError(.badServerResponse) }
+            var count = 0
+            var firstByte: Date?
+            for try await _ in stream {
+                try Task.checkCancellation()
+                guard count < expected else { throw URLError(.dataLengthExceedsMaximum) }
+                if firstByte == nil { firstByte = Date() }
+                count += 1
+            }
+            try Task.checkCancellation()
+            guard count == expected, let firstByte else { throw URLError(.badServerResponse) }
+            setupTime = firstByte.timeIntervalSince(start)
+            return ProbeResult(url: url, bytes: count,
+                               transferTime: Date().timeIntervalSince(firstByte), setupTime: setupTime, error: nil)
+        } catch {
             return ProbeResult(url: url, bytes: 0,
-                               transferTime: transferTime, setupTime: setupTime,
+                               transferTime: 0, setupTime: setupTime,
                                error: error.localizedDescription)
         }
     }

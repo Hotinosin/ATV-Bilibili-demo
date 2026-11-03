@@ -3,7 +3,8 @@ require 'open3'
 source = File.read(File.expand_path('../BilibiliLive/Module/Live/LivePlayerViewModel.swift', __dir__))
 controller = File.read(File.expand_path('../BilibiliLive/Module/Live/LivePlayerViewController.swift', __dir__))
 stop = source[/    func stop\(\).*?\n    \}/m] or abort 'Missing live stop'
-abort 'Missing live disappearance cleanup' unless controller.include?('if isBeingDismissed { viewModel?.stop() }')
+abort 'Live disappearance must use the common exit decision' if controller.include?('override func viewWillDisappear') || controller.include?('override func viewDidDisappear')
+abort 'Missing unified live stop entry' unless controller.match?(/override func stopPlayback\(\) \{\s*viewModel\?\.stop\(\)\s*super\.stopPlayback\(\)/)
 abort 'Unowned live work' unless source.include?('loadTask = Task { [weak self]') && source.include?('retryTask = Task { [weak self]')
 abort 'Missing cancelled completion guard' unless source.scan('guard !Task.isCancelled, !stopped else { return }').length == 2
 swift = <<~SWIFT
@@ -36,6 +37,7 @@ swift = <<~SWIFT
           await load.value
           await retry.value
           probe.stop()
+          assert(probe.danMuProvider?.stops == 1, "repeated stop/deinit must not disconnect twice")
           print("PASS: actual live stop cancels load/retry, disconnects provider and removes callbacks")
       }
   }

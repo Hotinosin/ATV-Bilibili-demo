@@ -14,7 +14,7 @@ class ToViewViewController: StandardVideoCollectionViewController<ToViewData> {
         super.setupCollectionView()
         collectionVC.showHeader = false
         collectionVC.loadViewIfNeeded()
-        collectionVC.collectionView.contentInset.top = SegmentViewController.contentTopInset
+        collectionVC.contentInset.top = SegmentViewController.contentTopInset
         collectionVC.didSelect = { [weak self] record in
             guard let self,
                   let record = record as? ToViewData
@@ -48,6 +48,7 @@ class ToViewViewController: StandardVideoCollectionViewController<ToViewData> {
 
     override func goDetail(with feed: ToViewData) {
         let vc = VideoDetailViewController.create(aid: feed.aid, cid: feed.cid)
+        configurePrefetch(for: vc, record: feed)
         vc.present(from: self)
     }
 

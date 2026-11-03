@@ -6,183 +6,141 @@
 //
 
 import Kingfisher
-import MarqueeLabel
 import SnapKit
+import SwiftUI
 import UIKit
 
 class FollowUpsViewController: UIViewController {
-    var collectionView: UICollectionView!
-    var follows = [WebRequest.FollowingUser]() {
-        didSet {
-            collectionView.reloadData()
-        }
-    }
-
-    var page = 1
-    var finished = false
-    var requesting = false
+    private let state = FollowingUsersState()
     override func viewDidLoad() {
         super.viewDidLoad()
-        let layout = UICollectionViewCompositionalLayout {
-            [weak self] _, _ in
-            return self?.makeGridLayoutSection()
-        }
-        collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
-        collectionView.contentInset.top = SegmentViewController.contentTopInset
-
-        collectionView.register(UpCell.self, forCellWithReuseIdentifier: "cell")
-        collectionView.dataSource = self
-        collectionView.delegate = self
-        view.addSubview(collectionView)
-        collectionView.makeConstraintsToBindToSuperview()
-        Task {
-            requesting = true
-            do {
-                follows = try await WebRequest.requestFollowing(page: 1)
-            } catch {}
-            requesting = false
-        }
+        let host = UIHostingController(rootView: FollowingUsersScreen(state: state, onMenu: { [weak self] in
+            guard let self, self.view.window != nil, self.presentedViewController == nil else { return }
+            NotificationCenter.default.post(name: EVENT_COLLECTION_TO_SHOW_MENU, object: nil)
+        }) { [weak self] mid in
+            let space = UpSpaceViewController()
+            space.mid = mid
+            self?.present(space, animated: true)
+        })
+        addChild(host)
+        view.addSubview(host.view)
+        host.view.makeConstraintsToBindToSuperview()
+        host.view.backgroundColor = .clear
+        host.didMove(toParent: self)
     }
-
-    private func makeGridLayoutSection() -> NSCollectionLayoutSection {
-        let heightDimension = NSCollectionLayoutDimension.absolute(140)
-        let item = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(
-            widthDimension: .fractionalWidth(0.33),
-            heightDimension: heightDimension
-        ))
-        item.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 30)
-        let group = NSCollectionLayoutGroup.horizontal(
-            layoutSize: NSCollectionLayoutSize(
-                widthDimension: .fractionalWidth(1),
-                heightDimension: heightDimension
-            ),
-            repeatingSubitem: item,
-            count: 3
-        )
-        let vSpacing: CGFloat = 20
-        let baseSpacing: CGFloat = 30
-        group.edgeSpacing = NSCollectionLayoutEdgeSpacing(leading: .fixed(baseSpacing), top: .fixed(vSpacing), trailing: .fixed(0), bottom: .fixed(vSpacing))
-        let section = NSCollectionLayoutSection(group: group)
-        if baseSpacing > 0 {
-            section.contentInsets = NSDirectionalEdgeInsets(top: baseSpacing, leading: 0, bottom: 0, trailing: 0)
-        }
-
-        return section
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed || isMovingFromParent { state.stop() }
     }
 }
 
-extension FollowUpsViewController: UICollectionViewDataSource {
-    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-        return follows.count
-    }
+@MainActor final class FollowingUsersState: ObservableObject {
+    @Published private(set) var users: [WebRequest.FollowingUser] = []
+    @Published private(set) var loading = false
+    @Published private(set) var failed = false
+    private var page = 0
+    private var finished = false
+    private var generation = 0
+    private var task: Task<Void, Never>?
 
-    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "cell", for: indexPath) as! UpCell
-        let data = follows[indexPath.item]
-        cell.nameLabel.text = data.uname
-        cell.despLabel.text = data.sign
-        cell.imageView.kf.setImage(with: data.face, options: [.processor(DownsamplingImageProcessor(size: CGSize(width: 80, height: 80))), .processor(RoundCornerImageProcessor(radius: .widthFraction(0.5))), .cacheSerializer(FormatIndicatedCacheSerializer.png)])
-        return cell
-    }
-}
+    deinit { task?.cancel() }
 
-extension FollowUpsViewController: UICollectionViewDelegate {
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        let data = follows[indexPath.item]
-        let upSpaceVC = UpSpaceViewController()
-        upSpaceVC.mid = data.mid
-        present(upSpaceVC, animated: true)
-    }
-
-    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        guard follows.count > 0 else { return }
-        guard indexPath.row == follows.count - 1, !requesting, !finished else {
-            return
-        }
-        requesting = true
-        Task {
+    func loadMore() {
+        guard !loading, !finished else { return }
+        loading = true
+        failed = false
+        let current = generation
+        task = Task { [weak self] in
+            guard let self else { return }
             do {
+                let records = try await WebRequest.requestFollowing(page: page + 1)
+                guard !Task.isCancelled, current == generation else { return }
+                var seen = Set(users.map(\.mid))
+                users.append(contentsOf: records.filter { seen.insert($0.mid).inserted })
                 page += 1
-                let next = try await WebRequest.requestFollowing(page: page)
-                finished = next.count < 40
-                follows.append(contentsOf: next)
+                finished = records.count < 40
             } catch {
-                finished = true
+                guard !Task.isCancelled, current == generation else { return }
+                failed = true
             }
-            requesting = false
+            guard current == generation else { return }
+            loading = false
+            task = nil
         }
+    }
+
+    func stop() {
+        generation += 1
+        task?.cancel()
+        task = nil
+        loading = false
     }
 }
 
-class UpCell: BLMotionCollectionViewCell {
-    let imageView = UIImageView()
-    let nameLabel = MarqueeLabel()
-    let despLabel = UILabel()
+struct FollowingUsersScreen: View {
+    @ObservedObject var state: FollowingUsersState
+    let onMenu: () -> Void
+    let onSelect: (Int) -> Void
 
-    override func setup() {
-        super.setup()
-        scaleFactor = standardFocusScale
-        contentView.layer.cornerRadius = normailSornerRadius
-        contentView.layer.cornerCurve = .continuous
-        contentView.clipsToBounds = true
-        contentView.setAutoGlassEffectView(cornerRadius: normailSornerRadius)
-        contentView.addSubview(imageView)
-        contentView.addSubview(nameLabel)
-        contentView.addSubview(despLabel)
-        nameLabel.holdScrolling = true
-        imageView.snp.makeConstraints { make in
-            make.leading.top.equalToSuperview().offset(30)
-            make.bottom.equalToSuperview().offset(-30)
-            make.width.equalTo(imageView.snp.height)
-            make.width.equalTo(80)
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 40), count: 3), spacing: 40) {
+                ForEach(state.users, id: \.mid) { user in
+                    Button { onSelect(user.mid) } label: { Text(user.uname) }
+                        .buttonStyle(FollowingUserStyle(user: user))
+                        .accessibilityIdentifier("following.user.\(user.mid)")
+                        .onMoveCommand { direction in
+                            if direction == .left, let index = state.users.firstIndex(where: { $0.mid == user.mid }), index % 3 == 0 {
+                                onMenu()
+                            }
+                        }
+                        .onAppear {
+                            if user.mid == state.users.last?.mid && !state.failed { state.loadMore() }
+                        }
+                }
+            }
+            .padding(.horizontal, 40)
+            .padding(.top, SegmentViewController.contentTopInset + 30)
+            .padding(.bottom, 40)
+            if state.loading { ProgressView() }
+            if state.failed { Button("重新加载关注列表") { state.loadMore() } }
         }
-
-        nameLabel.snp.makeConstraints { make in
-            make.leading.equalTo(imageView.snp.trailing).offset(20)
-            make.trailing.equalToSuperview().offset(-20)
-            make.trailing.equalToSuperview()
-            make.top.equalToSuperview().offset(30)
-        }
-
-        despLabel.snp.makeConstraints { make in
-            make.leading.equalTo(nameLabel.snp.leading)
-            make.top.equalTo(nameLabel.snp.bottom).offset(20)
-            make.trailing.equalTo(nameLabel.snp.trailing).offset(-20)
-        }
-
-        nameLabel.font = UIFont.systemFont(ofSize: 30, weight: .semibold)
-        nameLabel.fadeLength = 60
-        despLabel.font = UIFont.systemFont(ofSize: 20, weight: .regular)
-        despLabel.textColor = UIColor(named: "titleColor")
-        updateAppearance()
-    }
-
-    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
-        super.didUpdateFocus(in: context, with: coordinator)
-        coordinator.addCoordinatedAnimations { self.updateAppearance() }
-        if isFocused {
-            startScroll()
-        } else {
-            stopScroll()
-        }
-    }
-
-    private func updateAppearance() {
-        contentView.backgroundColor = UIColor.white.withAlphaComponent(isFocused ? 0.18 : 0.06)
-        nameLabel.textColor = .white
-        despLabel.textColor = UIColor.white.withAlphaComponent(0.75)
-    }
-
-    private func startScroll() {
-        nameLabel.restartLabel()
-        nameLabel.holdScrolling = false
-    }
-
-    private func stopScroll() {
-        nameLabel.shutdownLabel()
-        nameLabel.holdScrolling = true
+        .scrollViewportFade()
+        .task { if state.users.isEmpty { state.loadMore() } }
+        .onReceive(NotificationCenter.default.publisher(for: EVENT_COLLECTION_TO_TOP)) { _ in onMenu() }
     }
 }
+
+private struct FollowingUserStyle: ButtonStyle {
+    let user: WebRequest.FollowingUser
+    @Environment(\.isFocused) private var focused
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 20) {
+            CachedRemoteImage(url: user.face, downsampleSize: CGSize(width: 80, height: 80), contentMode: .scaleAspectFill)
+                .frame(width: 80, height: 80).clipShape(Circle())
+            VStack(alignment: .leading, spacing: 20) {
+                FocusedMarquee(text: user.uname, focused: focused)
+                    .frame(height: 36)
+                Text(user.sign).font(.system(size: 20)).lineLimit(1)
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(30)
+        .frame(height: 140)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: normailSornerRadius, style: .continuous)
+            if #available(tvOS 26.0, *) { Color.clear.glassEffect(.clear, in: shape) }
+            else { shape.fill(.ultraThinMaterial).environment(\.colorScheme, .dark) }
+        }
+        .background(.white.opacity(focused ? 0.18 : 0.06), in: RoundedRectangle(cornerRadius: normailSornerRadius))
+        .scaleEffect(focused ? standardFocusScale : 1)
+        .shadow(color: .black.opacity(focused ? 0.2 : 0), radius: 9, y: 4)
+    }
+}
+
+
 
 extension WebRequest {
     static func requestFollowing(page: Int) async throws -> [FollowingUser] {

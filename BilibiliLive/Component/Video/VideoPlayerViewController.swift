@@ -172,9 +172,17 @@ class VideoPlayerViewController: CommonPlayerViewController {
 
     var data: VideoDetail?
     var initialCoverImage: UIImage?
+    var entranceLoadingHost: PlayerLoadingHost?
+
+    func adoptEntranceLoading() {
+        entranceLoadingHost?.attach(to: self)
+        entranceLoadingHost = nil
+        observePlaybackStartup()
+    }
     var sequenceProvider: VideoSequenceProvider?
     var onLoadFailure: ((String) -> Void)?
     var onPlaybackStarted: (() -> Void)?
+    var onPlaybackEnded: (() -> Void)?
     var onPlayInfoChanged: ((PlayInfo) -> Void)?
     var onDismissWithPlayInfo: ((PlayInfo) -> Void)?
 
@@ -189,8 +197,12 @@ class VideoPlayerViewController: CommonPlayerViewController {
     private var hasRetriedCurrentItem = false
     private var isStopping = false
     private var pendingAutoTriggeredInfoActionKey: String?
-    private let loadingCoverView = UIImageView()
-    private var loadingIndicator: UIActivityIndicatorView?
+    private var loadingHost: PlayerLoadingHost?
+    private var pendingStartupFailure: String?
+    private var isAwaitingPlaybackInstallation = true
+    private var isAwaitingFirstFrame = true
+    private var startupObservations = [NSKeyValueObservation]()
+    private var startupStatusObservation: NSKeyValueObservation?
 
     init(playInfo: PlayInfo,
          playMode: VideoPlayerMode = .regular,
@@ -228,27 +240,10 @@ class VideoPlayerViewController: CommonPlayerViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        if playMode != .preview, let overlay = playerContentOverlayView {
-            loadingCoverView.contentMode = .scaleAspectFill
-            loadingCoverView.clipsToBounds = true
-            loadingCoverView.image = initialCoverImage
-            if initialCoverImage == nil, let coverURL = viewModel.currentPlayInfo.coverURL ?? data?.pic {
-                loadingCoverView.kf.setImage(with: coverURL)
-            }
-            overlay.addSubview(loadingCoverView)
-            loadingCoverView.snp.makeConstraints { $0.edges.equalToSuperview() }
-            let blur = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
-            loadingCoverView.addSubview(blur)
-            blur.snp.makeConstraints { $0.edges.equalToSuperview() }
-            let shade = UIView()
-            shade.backgroundColor = UIColor.black.withAlphaComponent(0.48)
-            loadingCoverView.addSubview(shade)
-            shade.snp.makeConstraints { $0.edges.equalToSuperview() }
-            let indicator = UIActivityIndicatorView(style: .large)
-            indicator.startAnimating()
-            overlay.addSubview(indicator)
-            indicator.snp.makeConstraints { $0.center.equalToSuperview() }
-            loadingIndicator = indicator
+        if playMode != .preview, let overlay = view {
+            loadingHost = entranceLoadingHost ?? PlayerLoadingHost(parent: self, overlay: overlay,
+                                           image: initialCoverImage,
+                                           url: viewModel.currentPlayInfo.coverURL ?? data?.pic)
         }
         viewModel.sequenceProvider = sequenceProvider
         viewModel.onPlayInfoChanged = { [weak self] info in
@@ -258,12 +253,19 @@ class VideoPlayerViewController: CommonPlayerViewController {
             self?.showDetail(for: info)
         }
         viewModel.loadResult.receive(on: DispatchQueue.main).sink { [weak self] result in
+            guard self?.isStopping == false else { return }
             switch result {
             case let .failure(err):
                 self?.handleLoadFailure(message: err)
             case let .success(plugins):
                 self?.neighborPreloadTask?.cancel()
+                self?.isAwaitingPlaybackInstallation = false
+                // Keep one loading surface until playback starts, covering AVKit's startup spinner.
                 self?.replacePlugins(with: plugins)
+                self?.observePlaybackStartup()
+                if let self, let loadingView = self.loadingHost?.view, loadingView.superview === self.view {
+                    self.view.bringSubviewToFront(loadingView)
+                }
                 self?.neighborPreloadTask = Task { [weak self] in
                     await self?.viewModel.preloadNeighborsIfNeeded()
                 }
@@ -303,38 +305,66 @@ class VideoPlayerViewController: CommonPlayerViewController {
         viewModel.load()
     }
 
-    override func viewDidDisappear(_ animated: Bool) {
-        let isExiting = isBeingDismissed || isMovingFromParent || navigationController?.isBeingDismissed == true
-        let dismissPlayInfo = playMode == .feedFlow ? viewModel.currentPlayInfo : nil
-        super.viewDidDisappear(animated)
-        guard isExiting else { return }
-        if playMode == .feedFlow {
-            if let dismissPlayInfo {
-                onDismissWithPlayInfo?(dismissPlayInfo)
-            }
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if let message = pendingStartupFailure {
+            pendingStartupFailure = nil
+            showErrorAlertAndExit(message: message)
         }
-        stopAsyncWork()
     }
 
     override func stopPlayback() {
+        guard !isStopping else { return }
+        let dismissPlayInfo = viewModel.currentPlayInfo
         stopAsyncWork()
         super.stopPlayback()
+        if playMode == .feedFlow {
+            onDismissWithPlayInfo?(dismissPlayInfo)
+        }
     }
 
     override func playerDidStart(player: AVPlayer) {
-        loadingCoverView.isHidden = true
-        loadingCoverView.kf.cancelDownloadTask()
-        loadingCoverView.image = nil
+        // The previous item may resume while the next item's metadata is loading.
+        guard !isAwaitingPlaybackInstallation, !isStopping else { return }
+        guard entranceLoadingHost == nil, isAwaitingFirstFrame, playerVC.isReadyForDisplay,
+              player.timeControlStatus == .playing else { return }
+        isAwaitingFirstFrame = false
+        loadingHost?.fadeOut()
+        loadingHost = nil
         initialCoverImage = nil
-        loadingIndicator?.stopAnimating()
-        loadingIndicator?.removeFromSuperview()
-        loadingIndicator = nil
         switch playMode {
         case .preview:
             onPlaybackStarted?()
         case .feedFlow, .regular:
             break
         }
+    }
+
+    override func playerDidEnd(player: AVPlayer) {
+        guard playMode == .preview, !isStopping else { return }
+        onPlaybackEnded?()
+    }
+
+    private func observePlaybackStartup() {
+        startupObservations.removeAll()
+        startupStatusObservation = nil
+        startupObservations.append(playerVC.observe(\.player, options: [.initial, .new]) { [weak self] controller, _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isStopping else { return }
+                self.startupStatusObservation = controller.player?.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
+                    Task { @MainActor [weak self, weak player] in
+                        guard let self, let player, self.playerVC.player === player else { return }
+                        self.playerDidStart(player: player)
+                    }
+                }
+            }
+        })
+        startupObservations.append(playerVC.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self, let player = self.playerVC.player else { return }
+                self.playerDidStart(player: player)
+            }
+        })
     }
 
     override func playerDidStall(player: AVPlayer) {
@@ -351,22 +381,16 @@ class VideoPlayerViewController: CommonPlayerViewController {
     }
 
     private func handlePlayInfoChanged(_ info: PlayInfo) {
+        isAwaitingPlaybackInstallation = true
+        isAwaitingFirstFrame = true
+        startupObservations.removeAll()
+        startupStatusObservation = nil
         neighborPreloadTask?.cancel()
         neighborPreloadTask = nil
-        if playMode != .preview {
-            loadingCoverView.isHidden = false
-            loadingCoverView.kf.cancelDownloadTask()
-            loadingCoverView.image = nil
-            if let coverURL = info.coverURL {
-                loadingCoverView.kf.setImage(with: coverURL)
-            }
-            if loadingIndicator == nil, let overlay = playerContentOverlayView {
-                let indicator = UIActivityIndicatorView(style: .large)
-                indicator.startAnimating()
-                overlay.addSubview(indicator)
-                indicator.snp.makeConstraints { $0.center.equalToSuperview() }
-                loadingIndicator = indicator
-            }
+        if playMode != .preview, !isStopping, let overlay = view {
+            loadingHost?.remove()
+            initialCoverImage = nil
+            loadingHost = PlayerLoadingHost(parent: self, overlay: overlay, url: info.coverURL)
         }
         if currentRetryKey != info.sequenceKey {
             currentRetryKey = info.sequenceKey
@@ -379,6 +403,11 @@ class VideoPlayerViewController: CommonPlayerViewController {
     private func stopAsyncWork() {
         guard !isStopping else { return }
         isStopping = true
+        startupObservations.removeAll()
+        startupStatusObservation = nil
+        loadingHost?.remove()
+        loadingHost = nil
+        initialCoverImage = nil
         neighborPreloadTask?.cancel()
         neighborPreloadTask = nil
         viewModel.cancelLoading()
@@ -395,6 +424,10 @@ class VideoPlayerViewController: CommonPlayerViewController {
         case .feedFlow:
             attemptRetryOrShowRecovery(message: message)
         case .regular:
+            guard isViewLoaded, view.window != nil else {
+                pendingStartupFailure = message
+                return
+            }
             showErrorAlertAndExit(message: message)
         }
     }
@@ -433,7 +466,12 @@ class VideoPlayerViewController: CommonPlayerViewController {
         } else {
             detailVC = VideoDetailViewController.create(aid: info.aid, cid: info.cid, epid: info.epid)
         }
-        detailVC.present(from: self, direatlyEnterVideo: false)
+        // AVKit's information panel may already be presented above the player.
+        var presenter: UIViewController = self
+        while let presented = presenter.presentedViewController {
+            presenter = presented
+        }
+        detailVC.present(from: presenter, direatlyEnterVideo: false)
     }
 
     @objc private func handleDoubleUpTap() {

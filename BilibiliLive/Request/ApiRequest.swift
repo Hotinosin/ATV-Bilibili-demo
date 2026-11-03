@@ -69,12 +69,13 @@ enum ApiRequest {
     }
 
     @MainActor
-    static func logout(complete: ((Bool) -> Void)? = nil) {
-        var hasAccount = false
-        if let account = AccountManager.shared.activeAccount {
-            hasAccount = AccountManager.shared.removeAccount(account)
+    static func logout(complete: ((Result<Bool, Error>) -> Void)? = nil) {
+        do {
+            let remaining = try AccountManager.shared.activeAccount.map { try AccountManager.shared.removeAccount($0) } ?? false
+            complete?(.success(remaining))
+        } catch {
+            complete?(.failure(error))
         }
-        complete?(hasAccount)
     }
 
     static func requestJSON(_ url: URLConvertible,
@@ -82,23 +83,35 @@ enum ApiRequest {
                             parameters: Parameters = [:],
                             auth: Bool = true,
                             encoding: ParameterEncoding = URLEncoding.default,
+                            cancellation: RequestCancellation? = nil,
+                            session: Session = .default,
                             complete: (@MainActor @Sendable (Result<JSON, RequestError>) -> Void)? = nil)
     {
         var parameters = parameters
+        let requestToken = auth ? getToken() : nil
         if auth {
-            parameters["access_key"] = getToken()?.accessToken
+            parameters["access_key"] = requestToken?.accessToken
         }
         parameters = sign(for: parameters)
-        AF.request(url, method: method, parameters: parameters, encoding: encoding).responseData { response in
+        let request = session.request(url, method: method, parameters: parameters, encoding: encoding).validate(statusCode: 200..<300).responseData { response in
             MainActor.callSafely {
+            cancellation?.finish()
+            guard cancellation?.isCancelled != true else {
+                complete?(.failure(.networkFail))
+                return
+            }
             switch response.result {
             case let .success(data):
                 let json = JSON(data)
-                print(json)
-                let errorCode = json["code"].intValue
+                guard json["code"].type == .number,
+                      let errorCode = json["code"].int,
+                      json["code"].double == Double(errorCode) else {
+                    complete?(.failure(.decodeFail(message: "响应缺少有效的业务状态码")))
+                    return
+                }
                 if errorCode != 0 {
-                    if errorCode == -101 {
-                        AccountManager.shared.handleAuthenticationFailure()
+                    if errorCode == -101, let requestToken {
+                        AccountManager.shared.handleAuthenticationFailure(for: requestToken)
                         if !AccountManager.shared.isLoggedIn {
                             AppDelegate.shared.showLogin()
                         }
@@ -115,6 +128,7 @@ enum ApiRequest {
             }
             }
         }
+        cancellation?.install { request.cancel() }
     }
 
     static func request<T: Decodable & SendableMetatype>(_ url: URLConvertible,
@@ -123,9 +137,10 @@ enum ApiRequest {
                                       auth: Bool = true,
                                       encoding: ParameterEncoding = URLEncoding.default,
                                       decoder: JSONDecoder = JSONDecoder(),
+                                      session: Session = .default,
                                       complete: (@MainActor @Sendable (Result<T, RequestError>) -> Void)?)
     {
-        requestJSON(url, method: method, parameters: parameters, auth: auth, encoding: encoding) { result in
+        requestJSON(url, method: method, parameters: parameters, auth: auth, encoding: encoding, session: session) { result in
             switch result {
             case let .success(data):
                 do {
@@ -149,19 +164,27 @@ enum ApiRequest {
                                       encoding: ParameterEncoding = URLEncoding.default,
                                       decoder: JSONDecoder = JSONDecoder()) async throws -> sending T
     {
-        let data: Data = try await withCheckedThrowingContinuation { continuation in
-            requestJSON(url, method: method, parameters: parameters, auth: auth, encoding: encoding) { response in
-                switch response {
-                case let .success(json):
-                    do {
-                        continuation.resume(returning: try json["data"].rawData())
-                    } catch {
-                        continuation.resume(throwing: RequestError.decodeFail(message: error.localizedDescription + String(describing: error)))
+        let cancellation = RequestCancellation()
+        let data: Data = try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            let result: Result<Data, RequestError> = await withCheckedContinuation { continuation in
+                requestJSON(url, method: method, parameters: parameters, auth: auth, encoding: encoding, cancellation: cancellation) { response in
+                    switch response {
+                    case let .success(json):
+                        do {
+                            continuation.resume(returning: .success(try json["data"].rawData()))
+                        } catch {
+                            continuation.resume(returning: .failure(.decodeFail(message: error.localizedDescription + String(describing: error))))
+                        }
+                    case let .failure(error):
+                        continuation.resume(returning: .failure(error))
                     }
-                case let .failure(error):
-                    continuation.resume(throwing: error)
                 }
             }
+            try Task.checkCancellation()
+            return try result.get()
+        } onCancel: {
+            cancellation.cancel()
         }
         do {
             return try decoder.decode(T.self, from: data)
@@ -225,14 +248,13 @@ enum ApiRequest {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
 
         request(EndPoint.verifyQR,
-                method: .post, parameters: ["auth_code": code], auth: false, decoder: decoder)
+                method: .post, parameters: ["auth_code": code], auth: false, decoder: decoder, session: NoCookieSession.session)
         {
             (result: Result<LoginResp, RequestError>) in
             switch result {
             case var .success(res):
                 res.tokenInfo.expireDate = Date().addingTimeInterval(TimeInterval(res.tokenInfo.expiresIn))
                 let cookies = res.cookieInfo.toCookies()
-                CookieHandler.shared.saveCookie(list: cookies, syncWithAccount: false)
                 handler?(.success(token: res.tokenInfo, cookies: cookies))
             case let .failure(error):
                 switch error {
@@ -251,17 +273,16 @@ enum ApiRequest {
     }
 
     static func refreshToken() {
-        AF.cancelAllRequests()
+        guard let original = getToken() else { return }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        request(EndPoint.refresh, method: .post, parameters: ["refresh_token": getToken()?.refreshToken ?? ""], decoder: decoder) {
+        request(EndPoint.refresh, method: .post, parameters: ["refresh_token": original.refreshToken, "access_key": original.accessToken], auth: false, decoder: decoder, session: NoCookieSession.session) {
             (result: Result<LoginResp, RequestError>) in
             switch result {
             case var .success(res):
                 res.tokenInfo.expireDate = Date().addingTimeInterval(TimeInterval(res.tokenInfo.expiresIn))
                 let cookies = res.cookieInfo.toCookies()
-                CookieHandler.shared.saveCookie(list: cookies)
-                AccountManager.shared.updateActiveAccount(token: res.tokenInfo, cookies: cookies)
+                AccountManager.shared.updateAccount(token: res.tokenInfo, replacing: original, cookies: cookies)
             case let .failure(err):
                 print(err)
             }

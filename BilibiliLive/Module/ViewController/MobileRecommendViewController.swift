@@ -9,21 +9,21 @@ import UIKit
 
 class MobileRecommendViewController: StandardVideoCollectionViewController<ApiRequest.FeedResp.Items> {
     private var nextIdx: Int?
+    private let oldRecommendationLimit = 500
 
     override func applyReloadedData(_ records: [ApiRequest.FeedResp.Items]) {
         let previous = collectionVC.displayDatas.compactMap { $0 as? ApiRequest.FeedResp.Items }
         let previousIDs = Set(previous.map(\.param))
         let newRecords = records.filter { !previousIDs.contains($0.param) }
         collectionVC.oldRecommendationsStartIndex = newRecords.isEmpty || previous.isEmpty ? nil : newRecords.count
-        collectionVC.displayDatas = newRecords + previous
+        collectionVC.displayDatas = newRecords + previous.prefix(oldRecommendationLimit)
     }
 
     override func setupCollectionView() {
         super.setupCollectionView()
         collectionVC.pageSize = 1
-        collectionVC.isShowCove = true
         collectionVC.loadViewIfNeeded()
-        collectionVC.collectionView.contentInset.top = SegmentViewController.contentTopInset
+        collectionVC.contentInset.top = SegmentViewController.contentTopInset
     }
 
     override func request(page: Int) async throws -> [ApiRequest.FeedResp.Items] {

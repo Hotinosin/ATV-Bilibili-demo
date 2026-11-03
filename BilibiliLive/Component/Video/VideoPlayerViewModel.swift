@@ -45,6 +45,8 @@ class VideoPlayerViewModel {
     private var cancellable = Set<AnyCancellable>()
     private var loadTask: Task<Void, Never>?
     private var loadGeneration = 0
+    private var seasonTask: Task<Void, Never>?
+    private var seasonGeneration = 0
 
     init(playInfo: PlayInfo,
          playMode: VideoPlayerMode = .regular,
@@ -71,23 +73,31 @@ class VideoPlayerViewModel {
     }
 
     func cancelLoading() {
+        cancelSeasonSelection()
         loadTask?.cancel()
         loadTask = nil
         loadGeneration += 1
     }
 
-    private func startLoad(for requestedPlayInfo: PlayInfo) {
+    private func startLoad(for requestedPlayInfo: PlayInfo, invalidateCache: Bool = false) {
+        cancelSeasonSelection()
         loadTask?.cancel()
         loadGeneration += 1
         let generation = loadGeneration
         let task = Task { [weak self] in
             guard let self else { return }
+            if invalidateCache {
+                await mediaWarmupManager?.cancelAll()
+                await playContextCache?.cancelAll()
+                guard !Task.isCancelled, loadGeneration == generation else { return }
+            }
             await performLoad(for: requestedPlayInfo, generation: generation)
         }
         loadTask = task
     }
 
     private func performLoad(for requestedPlayInfo: PlayInfo, generation: Int) async {
+        let started = Date()
         defer {
             if loadGeneration == generation {
                 loadTask = nil
@@ -96,8 +106,9 @@ class VideoPlayerViewModel {
         do {
             let (resolvedPlayInfo, data) = try await loadVideoInfo(for: requestedPlayInfo)
             guard !Task.isCancelled, loadGeneration == generation else { return }
+            Logger.debug("[startup] playback context ready in \(Int(Date().timeIntervalSince(started) * 1000))ms")
 
-            await loadEpisodeSequenceIfNeeded(for: resolvedPlayInfo, detail: data.detail)
+            await loadEpisodeSequenceIfNeeded(for: resolvedPlayInfo, detail: data.detail, generation: generation)
             guard !Task.isCancelled, loadGeneration == generation else { return }
 
             let danmuProvider = VideoDanmuProvider(enableDanmuFilter: Settings.enableDanmuFilter,
@@ -131,8 +142,8 @@ class VideoPlayerViewModel {
         return (resolvedPlayInfo, data)
     }
 
-    private func loadEpisodeSequenceIfNeeded(for playInfo: PlayInfo, detail: VideoDetail?) async {
-        guard playMode == .regular else { return }
+    private func loadEpisodeSequenceIfNeeded(for playInfo: PlayInfo, detail: VideoDetail?, generation: Int) async {
+        guard !Task.isCancelled, loadGeneration == generation, playMode == .regular else { return }
         if let sequenceProvider, sequenceProvider.count > 1 {
             let belongsToCurrentVideo = sequenceProvider.playSeq.contains { $0.sequenceKey == playInfo.sequenceKey }
             let isEpisodeSequence = playInfo.isBangumi
@@ -152,7 +163,9 @@ class VideoPlayerViewModel {
         }
         guard let seasonId = playInfo.seasonId, seasonId > 0 else { return }
         var episodes = [PlayInfo]()
-        if let season = try? await WebRequest.requestBangumiSeasonView(seasonID: seasonId) {
+        let season = try? await WebRequest.requestBangumiSeasonView(seasonID: seasonId)
+        guard !Task.isCancelled, loadGeneration == generation else { return }
+        if let season {
             episodes = season.episodes.filter { $0.section_type == 0 }.map { episode in
                 PlayInfo(aid: episode.aid, cid: episode.cid, epid: episode.ep_id,
                          seasonId: seasonId, subType: playInfo.subType,
@@ -160,12 +173,16 @@ class VideoPlayerViewModel {
                          coverURL: episode.cover)
             }
         }
-        if episodes.count < 2, let info = try? await WebRequest.requestBangumiInfo(seasonID: seasonId) {
-            episodes = info.episodes.map { episode in
-                PlayInfo(aid: episode.aid, cid: episode.cid, epid: episode.id,
-                         seasonId: seasonId, subType: playInfo.subType,
-                         title: [episode.title, episode.long_title].filter { !$0.isEmpty }.joined(separator: " "),
-                         coverURL: episode.cover)
+        if episodes.count < 2 {
+            let info = try? await WebRequest.requestBangumiInfo(seasonID: seasonId)
+            guard !Task.isCancelled, loadGeneration == generation else { return }
+            if let info {
+                episodes = info.episodes.map { episode in
+                    PlayInfo(aid: episode.aid, cid: episode.cid, epid: episode.id,
+                             seasonId: seasonId, subType: playInfo.subType,
+                             title: [episode.title, episode.long_title].filter { !$0.isEmpty }.joined(separator: " "),
+                             coverURL: episode.cover)
+                }
             }
         }
         guard episodes.count > 1 else { return }
@@ -258,6 +275,12 @@ class VideoPlayerViewModel {
         }
     }
 
+    private func cancelSeasonSelection() {
+        seasonGeneration += 1
+        seasonTask?.cancel()
+        seasonTask = nil
+    }
+
     private func updatePlayInfo(_ newPlayInfo: PlayInfo) {
         playInfo = newPlayInfo
         onPlayInfoChanged?(newPlayInfo)
@@ -288,7 +311,7 @@ class VideoPlayerViewModel {
     }
 
     func retryCurrent() {
-        load()
+        startLoad(for: playInfo, invalidateCache: true)
     }
 
     func playNextFromSequence() async -> Bool {
@@ -340,7 +363,7 @@ class VideoPlayerViewModel {
                                           reportWatchHistory: playMode != .preview,
                                           minimizeStalling: true,
                                           isMuted: playMode == .preview && previewMuted,
-                                          mediaWarmupManager: playMode == .feedFlow ? mediaWarmupManager : nil)
+                                          mediaWarmupManager: mediaWarmupManager)
         playplugin.onLoadFailure = { [weak self] message in
             self?.loadResult.send(.failure(message))
         }
@@ -374,9 +397,6 @@ class VideoPlayerViewModel {
             guard let self else { return }
             updatePlayInfo(info)
         }
-        playlist.onShowCurrentDetail = { [weak self] info in
-            self?.onShowDetail?(info)
-        }
 
         // SpeedChangerPlugin creates the shared settings menu that later plugins extend.
         var plugins: [CommonPlayerPlugin] = [playSpeed, playplugin, danmu, upnp, debug, playlist]
@@ -386,15 +406,7 @@ class VideoPlayerViewModel {
 
         if playMode == .regular || playMode == .feedFlow {
             let infoTabs = VideoPlayerInfoTabsPlugin(detail: data.detail,
-                                                     currentPlayInfo: playInfo,
-                                                     sequenceProvider: sequenceProvider)
-            infoTabs.onSelectDiscovery = { [weak self] info in
-                if Settings.direatlyEnterVideo {
-                    self?.playTemporaryOverride(info)
-                } else {
-                    self?.onShowDetail?(info)
-                }
-            }
+                                                     aid: playInfo.aid)
             plugins.insert(infoTabs, at: 0)
         }
 
@@ -403,6 +415,9 @@ class VideoPlayerViewModel {
             Task { @MainActor in
                 await playplugin?.switchQuality(to: qualityId, streamIndex: streamIndex)
             }
+        }
+        qualitySelector.onContinuousPlayChange = { [weak playlist] enabled in
+            playlist?.automaticallyPlaysNext = !hasCollection || enabled
         }
 
         plugins.append(qualitySelector)
@@ -427,11 +442,15 @@ class VideoPlayerViewModel {
                 self.updatePlayInfo(sequenceProvider.playSeq[index])
             }
             episodes.onSelectSeason = { [weak self] seasonId in
-                guard let self, seasonId != self.playInfo.seasonId else { return }
-                Task { [weak self] in
-                    guard let self,
-                          let info = try? await WebRequest.requestBangumiInfo(seasonID: seasonId),
+                guard let self else { return }
+                self.cancelSeasonSelection()
+                guard seasonId != self.playInfo.seasonId else { return }
+                let generation = self.seasonGeneration
+                self.seasonTask = Task { [weak self] in
+                    guard let info = try? await WebRequest.requestBangumiInfo(seasonID: seasonId),
+                          let self, !Task.isCancelled, self.seasonGeneration == generation,
                           let first = info.episodes.first else { return }
+                    self.seasonTask = nil
                     self.updatePlayInfo(PlayInfo(aid: first.aid, cid: first.cid, epid: first.id,
                                                  seasonId: seasonId, subType: self.playInfo.subType,
                                                  title: [first.title, first.long_title].filter { !$0.isEmpty }.joined(separator: " "),
@@ -451,7 +470,7 @@ class VideoPlayerViewModel {
             plugins.append(sponsor)
         }
 
-        if Settings.danmuMask {
+        do {
             if let mask = data.playerInfo?.dm_mask,
                let video = data.videoPlayURLInfo.dash.video.first,
                mask.fps > 0
@@ -480,6 +499,19 @@ class VideoPlayerViewModel {
                                               viewPoints: data.playerInfo?.view_points)
             plugins.insert(infoPlugin, at: 0)
             Logger.debug("updateInfoPlugin: title: \(title) subTitle: \(subTitle)")
+        } else {
+            plugins.insert(BVideoInfoPlugin(title: playInfo.title ?? "视频", subTitle: playInfo.ownerName,
+                                            desp: nil, pic: playInfo.coverURL,
+                                            viewPoints: data.playerInfo?.view_points), at: 0)
+        }
+
+        if let infoPlugin = plugins.compactMap({ $0 as? BVideoInfoPlugin }).first {
+            playplugin.onVideoFormatChange = { [weak infoPlugin] label in
+                infoPlugin?.updateVideoFormat(label)
+            }
+            qualitySelector.onAudioFormatChange = { [weak infoPlugin] label in
+                infoPlugin?.updateAudioFormat(label)
+            }
         }
 
         return plugins

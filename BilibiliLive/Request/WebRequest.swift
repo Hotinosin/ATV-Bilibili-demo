@@ -11,10 +11,18 @@ import SwiftProtobuf
 import SwiftyJSON
 import Synchronization
 
-enum RequestError: Error {
+enum RequestError: LocalizedError {
     case networkFail
     case statusFail(code: Int, message: String)
     case decodeFail(message: String)
+
+    var errorDescription: String? {
+        switch self {
+        case .networkFail: return "网络请求失败，请检查网络后重试"
+        case let .statusFail(code, message): return "\(message)（\(code)）"
+        case let .decodeFail(message): return message
+        }
+    }
 }
 
 enum ValidationError: Error {
@@ -27,6 +35,8 @@ struct PlayURLRequestOptions: Hashable, Sendable {
     let enableFourK: Bool
     let supportMultiAudio: Bool
 
+    var requestedFnval: Int { Settings.disableAV1 ? fnval & ~1024 : fnval }
+
     static let regular = PlayURLRequestOptions(qn: 127,
                                                fnval: 976,
                                                enableFourK: true,
@@ -38,7 +48,23 @@ struct PlayURLRequestOptions: Hashable, Sendable {
 }
 
 enum NoCookieSession {
-    static let session = Session(configuration: URLSessionConfiguration.ephemeral)
+    static let session: Session = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.timeoutIntervalForResource = 10
+        config.timeoutIntervalForRequest = 10
+        return Session(configuration: config)
+    }()
+}
+
+enum WebSession {
+    static let session: Session = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForResource = 10
+        config.timeoutIntervalForRequest = 10
+        return Session(configuration: config)
+    }()
 }
 
 final class RequestCancellation: Sendable {
@@ -152,12 +178,7 @@ enum WebRequest {
             afheaders.add(HTTPHeader(name: "Referer", value: Keys.referer))
         }
 
-        let session = noCookie ? NoCookieSession.session : Session.default
-        if noCookie {
-            session.sessionConfiguration.httpShouldSetCookies = false
-        }
-        session.sessionConfiguration.timeoutIntervalForResource = 10
-        session.sessionConfiguration.timeoutIntervalForRequest = 10
+        let session = noCookie ? NoCookieSession.session : WebSession.session
 
         let completionHandler: @Sendable (AFDataResponse<Data>) -> Void = { response in
             cancellation?.finish()
@@ -185,7 +206,7 @@ enum WebRequest {
             complete?(.failure(.networkFail))
             return
         }
-        addWbiSign(method: method, url: url, parameters: parameters) { wbiSign in
+        addWbiSign(method: method, url: url, parameters: parameters, cancellation: cancellation ?? RequestCancellation()) { wbiSign in
             guard cancellation?.isCancelled != true else {
                 complete?(.failure(.networkFail))
                 return
@@ -196,9 +217,11 @@ enum WebRequest {
                                 method: method,
                                 encoding: URLEncoding.default,
                                 headers: requestHeaders)
+                    .validate(statusCode: 200..<300)
                     .responseData(completionHandler: completionHandler)
             } else {
                 request = session.request(unsignedRequest)
+                    .validate(statusCode: 200..<300)
                     .responseData(completionHandler: completionHandler)
             }
             cancellation?.install { request.cancel() }
@@ -235,7 +258,11 @@ enum WebRequest {
 
     private static func parseJSONResponse(_ data: Data, dataObj: String, requestDescription: String) throws -> sending JSON {
         let json = JSON(data)
-        let errorCode = json["code"].intValue
+        guard json["code"].type == .number,
+              let errorCode = json["code"].int,
+              json["code"].double == Double(errorCode) else {
+            throw RequestError.decodeFail(message: "响应缺少有效的业务状态码")
+        }
         if errorCode != 0 {
             let message = json["message"].stringValue
             print(errorCode, message)
@@ -464,13 +491,70 @@ extension WebRequest {
         return res.medias ?? []
     }
 
-    static func requestFavFolderCollectedList() async throws -> [FavListData] {
+    @MainActor static func requestFavFolderCollectedList(
+        onListReady: (@MainActor @Sendable ([FavListData]) -> Void)? = nil,
+        onTitle: (@MainActor @Sendable (Int, String) -> Void)? = nil
+    ) async throws -> [FavListData] {
         guard let mid = ApiRequest.getToken()?.mid else { return [] }
         struct Resp: Codable {
             let list: [FavListData]
+            let has_more: Bool?
         }
-        let res: Resp = try await request(method: .get, url: EndPoint.favFolderCollectedList, parameters: ["up_mid": mid, "pn": 1, "ps": 100, "platform": "web"])
-        return res.list
+        var result: [FavListData] = []
+        var seen = Set<Int>()
+        var page = 1
+        while true {
+            try Task.checkCancellation()
+            let res: Resp = try await request(method: .get, url: EndPoint.favFolderCollectedList,
+                parameters: ["up_mid": mid, "pn": page, "ps": 100, "platform": "web"])
+            let added = res.list.filter { seen.insert($0.id).inserted }
+            result.append(contentsOf: added)
+            guard !added.isEmpty, res.has_more ?? (res.list.count == 100) else { break }
+            page += 1
+        }
+        try Task.checkCancellation()
+        onListReady?(result)
+        let unresolved = result.filter { $0.title == "该合集已失效" }.map(\.id)
+        let titles = await withTaskGroup(of: (Int, String?).self) { group in
+            var iterator = unresolved.makeIterator()
+            var titles: [Int: String] = [:]
+            for _ in 0..<4 {
+                if let id = iterator.next() {
+                    group.addTask { (id, await requestFavSeasonTitle(id: id)) }
+                }
+            }
+            for await (id, title) in group {
+                if let title {
+                    titles[id] = title
+                    if !Task.isCancelled { onTitle?(id, title) }
+                }
+                if !Task.isCancelled, let next = iterator.next() {
+                    group.addTask { (next, await requestFavSeasonTitle(id: next)) }
+                }
+            }
+            return titles
+        }
+        try Task.checkCancellation()
+        for folder in result {
+            if let title = titles[folder.id] { folder.title = title }
+        }
+        return result
+    }
+
+    private static func requestFavSeasonTitle(id: Int) async -> String? {
+        struct Metadata: Decodable, Sendable {
+            struct Info: Decodable, Sendable { let title: String }
+            let info: Info
+        }
+        do {
+            let metadata: Metadata = try await request(url: EndPoint.favSeason,
+                parameters: ["season_id": id, "pn": 1, "ps": 1, "platform": "web"])
+            let title = metadata.info.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return title.isEmpty ? nil : title
+        } catch {
+            Logger.warn("[favorites] collection metadata failed for \(id): \(error)")
+            return nil
+        }
     }
 
     static func requestFavSeason(seasonId: String, page: Int) async throws -> [FavData] {
@@ -542,8 +626,8 @@ extension WebRequest {
         }
     }
 
-    static func requestCoin(aid: Int, num: Int) {
-        requestJSON(method: .post, url: EndPoint.coin, parameters: ["aid": aid, "multiply": num, "select_like": 1])
+    static func requestCoin(aid: Int, num: Int, complete: (@MainActor @Sendable (Result<JSON, RequestError>) -> Void)? = nil) {
+        requestJSON(method: .post, url: EndPoint.coin, parameters: ["aid": aid, "multiply": num, "select_like": 1], complete: complete)
     }
 
     static func requestCoinStatus(aid: Int, complete: (@MainActor @Sendable (Int) -> Void)?) {
@@ -572,12 +656,12 @@ extension WebRequest {
         }
     }
 
-    static func requestFavorite(aid: Int, mid: Int) {
-        requestJSON(method: .post, url: "https://api.bilibili.com/x/v3/fav/resource/deal", parameters: ["rid": aid, "type": 2, "add_media_ids": mid])
+    static func requestFavorite(aid: Int, mid: Int, complete: (@MainActor @Sendable (Result<JSON, RequestError>) -> Void)? = nil) {
+        requestJSON(method: .post, url: "https://api.bilibili.com/x/v3/fav/resource/deal", parameters: ["rid": aid, "type": 2, "add_media_ids": mid], complete: complete)
     }
 
-    static func removeFavorite(aid: Int, mid: [Int]) {
-        requestJSON(method: .post, url: "https://api.bilibili.com/x/v3/fav/resource/deal", parameters: ["rid": aid, "type": 2, "del_media_ids": mid.map { "\($0)" }.joined(separator: ",")])
+    static func removeFavorite(aid: Int, mid: [Int], complete: (@MainActor @Sendable (Result<JSON, RequestError>) -> Void)? = nil) {
+        requestJSON(method: .post, url: "https://api.bilibili.com/x/v3/fav/resource/deal", parameters: ["rid": aid, "type": 2, "del_media_ids": mid.map { "\($0)" }.joined(separator: ",")], complete: complete)
     }
 
     static func requestFavoriteStatus(aid: Int, complete: (@MainActor @Sendable (Bool) -> Void)?) {
@@ -593,14 +677,20 @@ extension WebRequest {
     }
 
     static func requestPlayUrl(aid: Int, cid: Int, options: PlayURLRequestOptions = .regular) async throws -> VideoPlayURLInfo {
-        return try await request(url: EndPoint.playUrl,
-                                 parameters: ["avid": aid,
-                                              "cid": cid,
-                                              "qn": options.qn,
-                                              "type": "",
-                                              "fnver": 0,
-                                              "fnval": options.fnval,
-                                              "otype": "json"])
+        var parameters: Parameters = ["avid": aid,
+                                      "cid": cid,
+                                      "qn": options.qn,
+                                      "type": "",
+                                      "fnver": 0,
+                                      "fnval": options.requestedFnval,
+                                      "otype": "json"]
+        if options.supportMultiAudio {
+            parameters["support_multi_audio"] = true
+        }
+        if options.enableFourK {
+            parameters["fourk"] = 1
+        }
+        return try await request(url: EndPoint.playUrl, parameters: parameters)
     }
 
     static func requestPcgPlayUrl(aid: Int, cid: Int, options: PlayURLRequestOptions = .regular) async throws -> VideoPlayURLInfo {
@@ -608,7 +698,7 @@ extension WebRequest {
                                          "cid": cid,
                                          "qn": options.qn,
                                          "fnver": 0,
-                                         "fnval": options.fnval]
+                                         "fnval": options.requestedFnval]
         if options.supportMultiAudio {
             parameters["support_multi_audio"] = true
         }
@@ -634,7 +724,7 @@ extension WebRequest {
                                          "cid": cid,
                                          "qn": options.qn,
                                          "fnver": 0,
-                                         "fnval": options.fnval,
+                                         "fnval": options.requestedFnval,
                                          "area": area]
         if options.supportMultiAudio {
             parameters["support_multi_audio"] = 1
@@ -735,8 +825,8 @@ struct WebTopFeedRecommendResponse: Codable, Hashable {
 // MARK: - User
 
 extension WebRequest {
-    static func follow(mid: Int, follow: Bool) {
-        requestJSON(method: .post, url: "https://api.bilibili.com/x/relation/modify", parameters: ["fid": mid, "act": follow ? 1 : 2, "re_src": 14])
+    static func follow(mid: Int, follow: Bool, complete: (@MainActor @Sendable (Result<JSON, RequestError>) -> Void)? = nil) {
+        requestJSON(method: .post, url: "https://api.bilibili.com/x/relation/modify", parameters: ["fid": mid, "act": follow ? 1 : 2, "re_src": 14], complete: complete)
     }
 
     static func block(mid: Int, block: Bool, complete: (@MainActor @Sendable (Result<JSON, RequestError>) -> Void)? = nil) {
@@ -776,26 +866,30 @@ extension WebRequest {
         return resp.relation
     }
 
-    static func logout(complete: (@MainActor @Sendable () -> Void)? = nil) {
-        request(method: .post, url: EndPoint.logout) {
-            (result: Result<[String: String], RequestError>) in
-            if let details = try? result.get() {
-                print("logout success")
-                print(details)
-            } else {
-                print("logout fail")
-            }
-            CookieHandler.shared.removeCookie()
-            complete?()
-        }
+    static func logout(cookies: [StoredCookie]) {
+        let sessionCookies = cookies.compactMap { $0.makeHTTPCookie() }
+        var headers = HTTPHeaders(HTTPCookie.requestHeaderFields(with: sessionCookies))
+        headers.add(.userAgent(Keys.userAgent))
+        headers.add(name: "Referer", value: Keys.referer)
+        let csrf = cookies.first(where: { $0.name == "bili_jct" })?.value ?? ""
+        // The isolated session cannot accept a logout response into the next account's cookie jar.
+        NoCookieSession.session.request(EndPoint.logout, method: .post,
+                                        parameters: ["biliCSRF": csrf, "csrf": csrf], headers: headers)
+            .responseData { _ in }
     }
 
-    static func requestLoginInfo(accessKey: String? = nil, complete: (@MainActor @Sendable (Result<JSON, RequestError>) -> Void)?) {
+    static func requestLoginInfo(accessKey: String? = nil, cookies: [StoredCookie]? = nil, complete: (@MainActor @Sendable (Result<JSON, RequestError>) -> Void)?) {
         var parameters: Parameters = [:]
         if let accessKey {
             parameters["access_key"] = accessKey
         }
-        requestJSON(url: "https://api.bilibili.com/x/web-interface/nav", parameters: parameters, complete: complete)
+        let matchingCookies = cookies?.filter { cookie in
+            let domain = cookie.domain.hasPrefix(".") ? String(cookie.domain.dropFirst()) : cookie.domain
+            return "api.bilibili.com" == domain || "api.bilibili.com".hasSuffix("." + domain)
+        }.compactMap { $0.makeHTTPCookie() }
+        let headers = matchingCookies.map { HTTPCookie.requestHeaderFields(with: $0) }
+        requestJSON(url: "https://api.bilibili.com/x/web-interface/nav", parameters: parameters,
+                    headers: headers, noCookie: cookies != nil, complete: complete)
     }
 }
 
@@ -904,7 +998,7 @@ struct FavData: PlayableData, Codable {
 }
 
 class FavListData: Codable, Hashable {
-    let title: String
+    var title: String
     let id: Int
     var mid: Int?
     var currentPage = 1

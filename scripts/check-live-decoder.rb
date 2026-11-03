@@ -38,7 +38,7 @@ swift = <<~SWIFT
 SWIFT
 sdk, status = Open3.capture2e('xcrun', '--sdk', 'appletvsimulator', '--show-sdk-path')
 abort sdk unless status.success?
-products = '/tmp/atv-performance-release/Build/Products/Release-appletvsimulator'
+products = ENV.fetch('ATV_BUILD_PRODUCTS', '/tmp/atv-performance-release/Build/Products/Release-appletvsimulator')
 Dir.mktmpdir('atv-live-decoder-') do |dir|
   binary = "#{dir}/check"
   args = ['xcrun', 'swiftc', '-swift-version', '6', '-parse-as-library', '-sdk', sdk.strip,

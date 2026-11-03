@@ -12,6 +12,52 @@
 
 ## Current progress
 
+Current UI reconciliation (2026-10-06): reasonable reachable custom UI has been
+reviewed and migrated to SwiftUI; UIKit/AVKit, system input, rich-text/image
+bridges and danmaku drawing remain documented native boundaries. All 66 current
+regression scripts and two BiliNetwork host tests pass. Debug Simulator and
+Release unsigned Apple TV IPA builds pass. Final unified UI acceptance passes:
+50 tests, zero failures, 5850.803 seconds, runner exit 0 and TEST SUCCEEDED in
+`/tmp/atv-rewind-final-unified-ui.log`. This includes history resume, pagination,
+focus return, season selection, sustained playback and controlled component
+lifecycle checks. See `docs/SWIFTUI-INVENTORY.md` for exact scope and preserved
+historical failures; earlier pending entries below are chronological evidence.
+No physical device has been updated. tvOS18.6 runtime, real login and mobile
+casting acceptance remain external; no leak-free or percentage performance
+improvement claim is inferred from simulator samples.
+
+BuildTools / UI follow-up (2026-10-04): BuildTools manifest and own target now use
+Swift 6 with macOS 13 minimum; source membership is explicit. SwiftFormat remains
+exactly 0.55.5 to preserve formatting behavior and its upstream language mode.
+Actual tool build/run passes in `/tmp/atv-buildtools-tool.log`; `check-buildtools.rb`
+checks a Swift 6 actor input and idempotence without formatting repository files.
+The active AVKit interaction card presentation now uses UIHostingConfiguration /
+SwiftUI, replacing imperative icon/label constraints. Native collection focus,
+scale, request state/rollback and favorite picker behavior are unchanged.
+Debug build passes in `/tmp/atv-swiftui-actions-build.log`, actual hosting/state
+combinations pass, and three-card remote focus plus exit passes in
+`/tmp/atv-swiftui-actions-ui.log`. The test terminates the App and does not mutate
+account interactions. Remaining native boundaries and reasons are in docs/FEATURES.md.
+All 37 current regression scripts pass in `/tmp/atv-buildtools-actions-all-checks.log`.
+Final Release archive/unsigned IPA passes in `/tmp/atv-buildtools-actions-final-ipa.log`,
+zip integrity passes, and it includes the recommendation pagination repair.
+Only the unused AppIntents metadata tool notice remains. Physical updates remain
+deferred. This batch is not committed or pushed.
+
+Latest reconciliation (2026-10-04): main app remains Swift 6 / tvOS 18.6.
+Protobuf schemas are restored and regenerated using protoc-gen-swift 1.35.1,
+matching the locked runtime; actual configuration and 935-element segment responses
+produce identical old/new semantic and binary digests. See Protos/README.md.
+Feed request ownership, failed-pagination recovery and the user-approved 500-record
+carried-over recommendation limit are implemented and regression checked.
+All current `scripts/check-*.rb` pass in `/tmp/atv-upgrade-all-checks.log`.
+Final Debug Simulator and Release Apple TV archive/IPA pass in
+`/tmp/atv-upgrade-final-debug.log` and `/tmp/atv-upgrade-final-ipa.log`;
+zip integrity passes. Only the unused AppIntents metadata tool notice remains.
+Earlier in-progress paragraphs below are historical, not current outstanding tasks.
+External acceptance remains delegated to the user; physical-device updates remain
+deferred. Current feature inventory is `docs/FEATURES.md`.
+
 Latest status (2026-10-03; supersedes historical in-progress notes below):
 The phase audit below is authoritative; older status paragraphs record the migration history, not outstanding work that has already been validated.
 
@@ -218,6 +264,9 @@ Protobuf name maps: all 14 legacy dictionary initializers in dm.pb.swift/dmView.
 
 ## Remaining
 
+- Continuous SwiftUI scope now follows `docs/SWIFTUI-INVENTORY.md`; older statements below describing sidebar/grids/comment detail as retained were milestone decisions, not final exclusions. Comment detail, discovery and interaction panels, following-user grid and search results now use SwiftUI layout/state. Necessary AVKit controller entry points, selectable UITextView and rich-comment/image rendering bridges remain narrowly scoped.
+- Search batch passes the production-state cancellation/stale-publication/empty-query/retry check (`check-search-state.rb`), Debug simulator build (`/tmp/atv-swiftui-search-verified-build.log`) and two native UI tests (`/tmp/atv-swiftui-search-final-ui.log`, 0 failures). Real system search input, result-card focus, detail open/return, search dismissal and following-user navigation were exercised. Old unreferenced UpCell and search diffable/compositional layout were removed. The existing Release IPA predates these continuous batches and will be rebuilt only after final unified acceptance.
+
 - `check-native-chapters.rb --simulator` now also executes the production online-count task and cleanup/deinit methods: duplicate start makes one request, cleanup cancels it, restart works, and deinit cancels/relinquishes the plugin. The request is a cancellable stub and the unrelated SnapKit overlay layout is omitted. Existing native chapter checks still pass; no production defect or performance improvement is inferred.
 - Post-ten-cycle installed-app network checks pass: `check-nio-network.rb --app` completes NVA SETUP/GetVolume on the same simulator process, and HTTP `/description.xml` returns the device/service description successfully. The 1200-second footprint sampler also terminates normally. This covers service availability after repeated ordinary playback, not actual mobile discovery/casting.
 - Extended same-process ordinary-video lifecycle acceptance passes ten cycles in `/tmp/atv-extended-lifecycle-ui.log` (1123 seconds, zero failures). Each cycle verifies at least 40 seconds of playback advancement and returns to history, then waits 30 seconds. Matching 15-30-second exit footprint windows, three samples each, are 180/186/191/179/179/180/181/180/181/186 MB in `/tmp/atv-extended-lifecycle-footprint.log`. The earlier small rise does not continue monotonically in this fixture; this is not a whole-App no-leak claim or an old/new performance comparison. Physical playback and chapter-rich/network-specific retention remain unverified.
@@ -235,3 +284,149 @@ Protobuf name maps: all 14 legacy dictionary initializers in dm.pb.swift/dmView.
 - Existing account state was preserved. Login presentation uses deterministic authentication replies in a separate probe; real mobile scanning/token refresh was not performed.
 
 Strict-concurrency diagnostics are compile-time evidence, not proof of a measured performance gain or a resolved playback memory leak.
+
+### 2026-10-04 Playback episode/collection UI batch
+
+- Removed the UIKit episode/collection collection views in favor of a shared SwiftUI horizontal panel, retaining AVKit custom info controller integration and original playback sequence indices. Season selection remains above episodes.
+- Production state extraction passes a 10000-item sequence, duplicate current identity and invalid-index checks in `check-episode-selection.rb`. Following state and SwiftUI selection/action checks also pass.
+- `/tmp/atv-episode-presenter-build.log` builds successfully. `/tmp/atv-episode-presenter-ui.log` passes all three selected native tests (collection switching, season navigation, following users), zero failures. Initial collection failure was traced through actual callbacks to presenting details from a player already presenting the AVKit info panel; presentation now uses the current public controller chain.
+- Temporary tracing was removed. This batch does not prove detail-page migration, whole-App performance gains or physical-device acceptance. Existing IPA is not refreshed yet; the full migration goal remains incomplete.
+
+### 2026-10-04 Detail related/collection UI batch
+
+- Replaced the two storyboard collection views with plain hosting containers and SwiftUI horizontal card rows. Removed their UIKit data-source, selection and compositional layout implementations, while retaining original-cover loading and existing detail/player request routes.
+- `check-detail-related-state.rb` passes production 10000-item order/index/replacement checks. A missing new collection now clears the old collection array. Artwork, performance and comment-render-reuse checks also pass; no measured CPU/memory improvement is asserted.
+- `/tmp/atv-detail-related-final-build.log` builds successfully. `/tmp/atv-detail-related-ui.log` passes all three native tests: detail collection/related focus and navigation, playback/comment return, season navigation (zero failures). Only the independent simulator was updated.
+- Detail synopsis/actions, episode/range and popular-comment presentation still require migration; final unified regression and unsigned Release IPA remain pending.
+
+### 2026-10-04 Detail popular-comment batch
+
+- Replaced the detail comment collection view with the shared SwiftUI CommentListView and retained only the rich-text/emoji CommentCard bridge. Preview cards remain 80pt with 8pt spacing; the detail viewport is bounded at 620pt and resets for new replies.
+- Production state checks cover pinned order, valid-ID deduplication, unidentified replies, 10000 replies and clearing. Reply-detail pagination, comment render reuse, related state, selection and performance checks pass.
+- The first native run (`/tmp/atv-detail-comments-ui.log`) exposed 3.36pt clipping on each side of focused cards in the 1920pt viewport. The shared horizontal inset now accounts for 8% focus scale. `/tmp/atv-detail-comments-inset-build.log` builds successfully; `/tmp/atv-detail-comments-inset-ui.log` passes all three tests (detail comments, detail related groups, playback navigation), zero failures. Return restores the selected comment focus, and scrolling/focused bounds are verified.
+- No physical device was updated and no new IPA was generated. Detail episode/range, synopsis/actions and remaining navigation inventory are still pending; this is not whole-goal completion.
+
+### 2026-10-04 Detail episode/range batch
+
+- Removed the final detail UICollectionView presentation and legacy range/card layout classes. Shared SwiftUI rows preserve original sequence indices, 20-episode ranges and current identity by sequenceKey rather than aid alone.
+- Production state checks cover 10000 entries/500 ranges, truncated final ranges, invalid scroll requests and same-aid episode identity. Episode, detail comments, artwork and selection checks pass.
+- `/tmp/atv-detail-episodes-ui.log` passes three native tests (detail comments, related groups, season/detail episode playback). Strengthened the range gate to assert the actual original focused index after selecting 21–40; `/tmp/atv-detail-episodes-index-ui.log` passes the season test, zero failures, including exact detail-selected versus player-current title. `/tmp/atv-detail-episodes-index-build.log` builds successfully.
+- Detail synopsis/actions and remaining navigation inventory are not complete. No physical-device update or new IPA; full regression and Release packaging remain pending.
+
+### 2026-10-04 Detail title/synopsis batch
+
+- Replaced the synopsis UIControl and title UILabel presentation with SwiftUI, retaining the original two-line 40pt title and full-text UITextView reading boundary. Removed the unused DetailLabel class after a source/storyboard reference audit.
+- `/tmp/atv-detail-title-build.log` builds successfully. `/tmp/atv-detail-title-ui.log` passes two native tests (related groups and synopsis navigation), zero failures, including full-text entry, scrolling and return focus.
+- The initial synopsis fixture had an empty API description; it was replaced with a nonempty recommendation sample rather than changing production empty-description behavior. The earlier diagnostic failures remain documented in the inventory.
+- Cover/actions and remaining inventory still require migration and acceptance. No physical-device update, commit or new IPA in this batch.
+
+### 2026-10-04 Detail statistics batch
+
+- Replaced the storyboard statistics row with SwiftUI (play count, danmaku count, upload date and BV ID). Removed four UILabels, two UIImageViews and the label-based separator. Data requests and interaction focus remain unchanged; optional date/BV values still render empty.
+- `/tmp/atv-detail-statistics-final-build.log` builds successfully. `/tmp/atv-detail-statistics-ui.log` passes two native tests, zero failures, including date/BV content and bounds assertions, full-text return focus and related collection navigation.
+- Detail-related state, detail-comment state, player artwork and performance checks pass. Author/action/cover migration and final full regression/IPA remain pending; physical devices were not updated.
+
+### 2026-10-04 Detail author batch
+
+- Migrated the complete author/follow/follower/duration row to SwiftUI, retaining the existing author-space route and follow request. Avatar rendering reuses CachedRemoteImage with 80x80 downsampling and a 44pt circle; full-size cover requests remain unchanged.
+- Removed the old storyboard row controls and duration-label focus guide. Initial detail focus remains the play button. `/tmp/atv-detail-author-build.log` builds successfully.
+- `/tmp/atv-detail-author-ui.log` passes two native tests, zero failures, including follow focus without a mutation, author-space entry and restored author focus on return, synopsis/statistics and collection navigation. Artwork, related state, following state and SwiftUI action checks pass.
+- Playback interaction buttons, cover, navigation inventory and final regression/Release IPA remain pending. No physical-device update or account mutation was performed by acceptance.
+
+### 2026-10-04 Detail playback interaction batch (final appearance acceptance running)
+
+- Replaced the five storyboard BLCustomButtons and empty focus guide with SwiftUI buttons and observable state. Kept AVKit playback, history context and system coin/favorite dialogs. Like failures now restore counts as well as state; production checks cover coalescing, stale results, coin limits and overlapping coin/like actions.
+- `/tmp/atv-detail-actions-final-ui.log` passes all three native tests, zero failures. Initial play focus, all action focus/bounds, coin sheet cancellation and restored focus, synopsis/author return, collection navigation and actual playback/comment return are covered. An earlier title query failed because the SDK adds punctuation to the StaticText; the actual Sheet was present and the query was corrected.
+- Restored clear native glass (tvOS26) and dark material fallback (tvOS18.6) before finalizing appearance. `/tmp/atv-detail-actions-glass-build.log` builds successfully; `/tmp/atv-detail-actions-glass-ui.log` final three-test acceptance is running, not yet certified. No physical-device update or interaction mutation by the tests.
+- Cover/navigation migration and full regression/Release IPA remain pending. Keep the complete goal active.
+
+### 2026-10-04 Final interaction evidence and foreground cover batch
+
+- Final glass run passed collection and playback. The synopsis failure was an empty-description recommendation fixture, not a button/render failure; bounded nonempty fixture selection and `/tmp/atv-detail-actions-glass-synopsis-ui.log` pass (one test, zero failures) complete that gate for the same installed product.
+- Foreground cover rendering now uses SwiftUI geometry and gradient masking with the existing cached image bridge. No downsample size is provided; full-size background requests and the player image handoff remain untouched. Optional 0.35s fade respects Reduce Motion and defaults off for other callers.
+- `/tmp/atv-detail-cover-build.log` builds successfully; comment bridge reuse and artwork checks pass. `/tmp/atv-detail-cover-ui.log` three-test acceptance is running, not yet certified. Background/loading and root scroll/container migration remain pending along with the navigation inventory and final Release IPA.
+
+- Final foreground-cover gate: `/tmp/atv-detail-cover-ui.log` passes all three tests, zero failures. Detail initial focus, action/cancel return, synopsis/author return, related groups and actual playback/comment return are exercised. Detail actions, comment reuse, artwork and performance checks pass; diff whitespace checks are clean. All native tests terminate the app. Background/loading and root/navigation inventory remain incomplete; no physical-device update, commit or IPA.
+
+### 2026-10-04 Detail background/loading batch
+
+- Background and loading presentation now use SwiftUI original-image rendering, regularMaterial, 48% black loading shade and ProgressView. Removed the UIKit spinner/loading blur/shade and converted the outer effect container to a plain host.
+- Shared image bridge has an optional loaded-image callback. Production background state preserves original image identity for player handoff, clears its old handoff reference on URL replacement and rejects stale URL results. The new state check uses an NSObject identity substitute; it is not a decoded-size or process-memory test.
+- `/tmp/atv-detail-background-final-build.log` builds successfully without the new ownership warning. `/tmp/atv-detail-background-ui.log` passes all three native tests, zero failures, including absence of Loading on loaded details, initial focus, action/modal returns, collection and actual playback/comment return.
+- Background/action state, comment reuse, artwork, related state and performance checks pass. Root scroll/stack migration and a long-title width review remain pending, as do the rest of the navigation inventory and final regression/IPA. No physical-device update or interaction write was performed.
+# Detail title width regression (2026-10-04)
+
+## Native SwiftUI segmented tabs (2026-10-05)
+
+SegmentTabsView uses the SDK segmented Picker and observable selection instead of
+direct UISegmentedControl construction. Child containment/focus guides still need
+container review. Build and cinema/feed native gates passed:
+`/tmp/atv-segment-picker-build.log`, `/tmp/atv-segment-picker-ui.log` (2/0).
+Subscribed secondary tabs require a separate gate. No device update or IPA.
+
+## Favorite drawer acceptance (2026-10-05)
+
+The new native test reproduced failed rightward navigation from the asynchronously
+loaded favorites folder to its lower video row. A focus guide bridges the vertical
+gap only while the drawer is focused; leaving it always enabled blocked return,
+which the ranking/favorite tests caught and the final implementation corrected.
+Build: `/tmp/atv-category-guide-final-build.log`.
+Native acceptance: `/tmp/atv-category-guide-final-ui.log`, two tests, zero failures.
+Checks: feed-grid-state and whitespace. Segment/main-sidebar migration remains open.
+
+## SwiftUI category drawer (2026-10-05)
+
+CategoryDrawer replaces the legacy category collection rows. Observable titles and
+selection, auto-switch preferences, drawer focus/collapse and child-controller
+containment are preserved. Ranking navigation passed: vertical category focus,
+selection, rightward feed focus and leftward drawer restoration.
+Evidence: `/tmp/atv-category-drawer-build.log`, `/tmp/atv-category-drawer-ui.log`.
+Feed state and whitespace checks passed. Favorites and the segment/root container
+still need their own gates; this does not complete the inventory. No device or IPA.
+
+## Detail root and feed bounds (2026-10-05)
+
+DetailScreen replaces the detail storyboard scene and root UIKit scroll/stack.
+The initial scroll-disabled toggle lost focus on the first downward move; removing
+that toggle and releasing the top scroll position fixed the reproduced path.
+Native long-title/initial-focus, comments and collection checks passed in
+`/tmp/atv-detail-screen-scroll-ui.log`. Playback and seasons passed in
+`/tmp/atv-content-bounds-ui.log`.
+Shared feed bounds now reserve at least 60pt on each side, with card width adjusted
+accordingly. Pagination passed but upward routing initially failed; the explicit
+first-row top-tab route then passed in `/tmp/atv-content-bounds-feed-final-ui.log`.
+Build evidence: `/tmp/atv-content-bounds-final-build.log`.
+State/lifecycle/snapshot/artwork checks passed (lifecycle needed cache-write access).
+No device update, commit or IPA; full inventory and unified acceptance remain open.
+
+## Detail section headings
+
+Four storyboard labels now use shared SwiftUI headings with observable collection
+text, 34pt medium typography, single-line truncation and accessibility header traits.
+The previously empty episode heading now reads 视频选集. Existing section visibility,
+season ordering and scroll behavior remain unchanged. The heading contract failed
+on the old product before implementation. Build, related/comments navigation and
+season/episode playback acceptance passed in the independent simulator.
+Evidence: `/tmp/atv-detail-headings-red.log`, `/tmp/atv-detail-headings-build.log`,
+`/tmp/atv-detail-headings-ui.log`, `/tmp/atv-detail-headings-season-ui.log`.
+Episode, detail row/comment, rich-text reuse and SwiftUI selection checks passed.
+Outer scrolling/group containers remain pending; no physical device or IPA update.
+
+## Detail information card container
+
+One SwiftUI VStack/glass background now replaces five hosting controllers and
+the storyboard information stack/blur view. Existing state and action callbacks
+are reused, with fixed content widths and tvOS18.6 material fallback retained.
+The card acceptance first failed on the old product. Build and four native tests
+(long title, related groups, synopsis navigation, actual playback) then passed.
+Evidence: `/tmp/atv-detail-card-red.log`, `/tmp/atv-detail-card-build.log`,
+`/tmp/atv-detail-card-ui.log`. Relevant state/artwork/performance checks passed.
+The outer detail scroll/group layout remains pending; no device update or IPA.
+
+NativeUI reproduced the long title at 2036pt, extending past the 1920pt screen.
+The title hosting container now has an explicit width tied to action contentWidth
+(834pt for ordinary videos, 718pt for episodic content). The new regression and
+existing synopsis/related navigation tests all passed in the independent simulator.
+Evidence: `/tmp/atv-detail-width-red.log`, `/tmp/atv-detail-width-build.log`,
+`/tmp/atv-detail-width-ui.log`. State/artwork checks passed; no device update or IPA.
+The detail root/stack migration remains pending, so this is not whole-goal completion.

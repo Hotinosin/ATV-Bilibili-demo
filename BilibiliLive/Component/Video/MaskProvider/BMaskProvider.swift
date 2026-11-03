@@ -5,10 +5,9 @@
 //  Created by yicheng on 2022/11/9.
 //
 
-import Alamofire
 import AVFoundation
 import Foundation
-import Gzip
+import zlib
 import PocketSVG
 import UIKit
 
@@ -22,6 +21,10 @@ final class BMaskProvider: MaskProvider {
     private var lastTime: TimeInterval = 0
     private var downloadTask: Task<Void, Never>?
     private var generation = 0
+    private var maskData: Data?
+    private var decodeTask: Task<Void, Never>?
+    private var decodeGeneration = 0
+    private var windowCenter: UInt32?
 
     init(info: PlayerInfo.MaskInfo, videoSize: CGSize) {
         self.info = info
@@ -33,7 +36,13 @@ final class BMaskProvider: MaskProvider {
         let requestedGeneration = generation
         downloadTask = Task(priority: .utility) { [weak self] in
             guard let self else { return }
-            try? await self.download(generation: requestedGeneration)
+            do {
+                try await self.download(generation: requestedGeneration)
+            } catch {
+                guard !Task.isCancelled, self.generation == requestedGeneration else { return }
+                Logger.warn("[mask] download stopped: \(error)")
+                self.stop()
+            }
         }
     }
 
@@ -41,6 +50,11 @@ final class BMaskProvider: MaskProvider {
         generation += 1
         downloadTask?.cancel()
         downloadTask = nil
+        decodeGeneration += 1
+        decodeTask?.cancel()
+        decodeTask = nil
+        maskData = nil
+        windowCenter = nil
         maskFrames.removeAll()
         shapeLayer.path = nil
         lastTime = 0
@@ -48,30 +62,44 @@ final class BMaskProvider: MaskProvider {
 
     isolated deinit {
         downloadTask?.cancel()
+        decodeTask?.cancel()
     }
 
     private func download(generation requestedGeneration: Int) async throws {
         guard let url = info.mask_url?.addSchemeIfNeed() else { return }
-        let data = try await AF.request(url).serializingData().value
+        let data = try await Self.downloadData(from: url)
         try Task.checkCancellation()
         guard generation == requestedGeneration else { return }
-        let size = UIScreen.main.bounds.size
-        try await NetworkMaskDecoder.shared.decode(data: data, videoSize: videoSize, size: size) { [weak self] frames in
-            guard !Task.isCancelled, let self, self.generation == requestedGeneration else { return }
-            self.appendMaskFrames(frames)
+        maskData = data
+        updateWindow(at: UInt32(lastTime * 1000))
+    }
+
+    nonisolated private static func downloadData(from url: URL) async throws -> Data {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
+              response.expectedContentLength <= MaskResourceLimits.downloadBytes else {
+            throw MaskDecodeError.invalidData
         }
-        try Task.checkCancellation()
-        guard generation == requestedGeneration else { return }
-        sortMaskFrames()
+        var data = Data()
+        for try await byte in bytes {
+            if data.count % (64 * 1024) == 0 { try Task.checkCancellation() }
+            guard data.count < MaskResourceLimits.downloadBytes else { throw MaskDecodeError.invalidData }
+            data.append(byte)
+        }
+        return data
     }
 
     @MainActor
     func getMask(for time: CMTime, frame: CGRect, onGet: @escaping @MainActor @Sendable (CALayer) -> Void) {
         let time = time.seconds + 0.1
         guard time.isFinite, time >= 0, time * 1000 <= Double(UInt32.max) else { return }
+        updateWindow(at: UInt32(time * 1000))
         guard time != lastTime else { return }
         lastTime = time
         let path = getLatestMaskFrame(byMiliSeconds: UInt32(time * Double(1000)))
+        shapeLayer.path = path
         if path != nil {
             shapeLayer.path = path
             shapeLayer.fillColor = UIColor.white.cgColor
@@ -109,14 +137,35 @@ final class BMaskProvider: MaskProvider {
         }
     }
 
-    private func appendMaskFrames(_ frames: [MaskFrame]) {
-        guard !frames.isEmpty else { return }
-        guard !Task.isCancelled else { return }
-        maskFrames.append(contentsOf: frames)
+    private func updateWindow(at time: UInt32) {
+        guard let data = maskData,
+              windowCenter.map({ abs(Int64(time) - Int64($0)) >= 10_000 }) ?? true else { return }
+        windowCenter = time
+        decodeGeneration += 1
+        let token = decodeGeneration
+        decodeTask?.cancel()
+        let window = Self.frameWindow(at: time)
+        maskFrames.removeAll { !window.contains($0.time) }
+        let size = UIScreen.main.bounds.size
+        let videoSize = videoSize
+        decodeTask = Task(priority: .utility) { [weak self] in
+            do {
+                try await NetworkMaskDecoder.shared.decode(data: data, videoSize: videoSize, size: size, window: window) { [weak self] frames in
+                    guard !Task.isCancelled, let self, self.decodeGeneration == token else { return }
+                    self.maskFrames = frames
+                }
+            } catch {
+                guard !Task.isCancelled, let self, self.decodeGeneration == token else { return }
+                Logger.warn("[mask] window decode stopped: \(error)")
+                self.stop()
+            }
+        }
     }
 
-    private func sortMaskFrames() {
-        maskFrames.sort(by: { $0.time < $1.time })
+    nonisolated static func frameWindow(at time: UInt32) -> ClosedRange<UInt32> {
+        let lower = time > 10_000 ? time - 10_000 : 0
+        let upper = UInt32(min(UInt64(UInt32.max), UInt64(time) + 20_000))
+        return lower...upper
     }
 
     func needVideoOutput() -> Bool {
@@ -167,20 +216,58 @@ extension BMaskProvider {
     }
 }
 
+private enum MaskResourceLimits {
+    static let downloadBytes = 64 * 1024 * 1024
+    static let segmentBytes = 16 * 1024 * 1024
+    static let svgBytes = 256 * 1024
+    static let segmentFrames = 12_000
+    static let windowFrames = 1_800
+
+    nonisolated static func inflateSegment(_ data: Data) throws -> Data {
+        var stream = z_stream()
+        guard inflateInit2_(&stream, MAX_WBITS + 32, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
+            throw BMaskProvider.MaskDecodeError.invalidData
+        }
+        defer { inflateEnd(&stream) }
+        return try data.withUnsafeBytes { input in
+            stream.next_in = UnsafeMutablePointer(mutating: input.bindMemory(to: Bytef.self).baseAddress)
+            stream.avail_in = uInt(input.count)
+            var result = Data()
+            var chunk = [UInt8](repeating: 0, count: 32 * 1024)
+            var status = Z_OK
+            repeat {
+                try Task.checkCancellation()
+                let produced = chunk.withUnsafeMutableBytes { output -> Int in
+                    stream.next_out = output.bindMemory(to: Bytef.self).baseAddress
+                    stream.avail_out = uInt(output.count)
+                    status = inflate(&stream, Z_NO_FLUSH)
+                    return output.count - Int(stream.avail_out)
+                }
+                guard status == Z_OK || status == Z_STREAM_END,
+                      produced <= segmentBytes - result.count else { throw BMaskProvider.MaskDecodeError.invalidData }
+                result.append(contentsOf: chunk.prefix(produced))
+                guard status == Z_STREAM_END || produced > 0 else { throw BMaskProvider.MaskDecodeError.invalidData }
+            } while status != Z_STREAM_END
+            guard stream.avail_in == 0 else { throw BMaskProvider.MaskDecodeError.invalidData }
+            return result
+        }
+    }
+}
+
 private actor NetworkMaskDecoder {
     static let shared = NetworkMaskDecoder()
 
     func decode(data: Data, videoSize: CGSize, size: CGSize,
+        window: ClosedRange<UInt32>,
         onFrames: @MainActor @Sendable ([BMaskProvider.MaskFrame]) -> Void) async throws {
         var lastTime: UInt32?
-        guard data.count >= 16 else { throw BMaskProvider.MaskDecodeError.invalidData }
+        guard data.count >= 16, data.count <= MaskResourceLimits.downloadBytes else { throw BMaskProvider.MaskDecodeError.invalidData }
         let header = try BMaskProvider.WebMaskInfoHeader.decode(data: data.prefix(16))
         let segments = header.segments
+        guard Int(segments) <= (data.count - 16) / 16 else { throw BMaskProvider.MaskDecodeError.invalidData }
         var segmentsData = [BMaskProvider.SegmentData]()
-        var buffer = data
-        for _ in 0..<segments {
-            guard buffer.count >= 32 else { throw BMaskProvider.MaskDecodeError.invalidData }
-            buffer = buffer.subdata(in: 16..<buffer.count)
+        for index in 0..<Int(segments) {
+            let buffer = data.subdata(in: 16 + index * 16..<32 + index * 16)
             let start = buffer[0..<4].withUnsafeBytes({ $0.loadUnaligned(as: UInt32.self) })
             let end = buffer[8..<12].withUnsafeBytes({ $0.loadUnaligned(as: UInt32.self) })
             if start == 0 && end == 0 {
@@ -189,8 +276,6 @@ private actor NetworkMaskDecoder {
                 segmentsData.append(BMaskProvider.SegmentData(time: time, offset: offset))
             }
         }
-        guard buffer.count >= 16 else { throw BMaskProvider.MaskDecodeError.invalidData }
-        buffer = buffer.subdata(in: 16..<buffer.count)
         let num = segmentsData.count
         var length: UInt32 = 0
 
@@ -207,6 +292,7 @@ private actor NetworkMaskDecoder {
             paddingPaths.append(UIBezierPath(rect: CGRect(x: 0, y: size.height - y, width: size.width, height: y)))
         }
 
+        var windowFrames = [BMaskProvider.MaskFrame]()
         for i in 0..<num {
             if Task.isCancelled { return }
             let seg = segmentsData[i]
@@ -218,32 +304,39 @@ private actor NetworkMaskDecoder {
                 length = UInt32(data.count) - seg.offset
             }
 
-            guard Int(length) <= buffer.count else { throw BMaskProvider.MaskDecodeError.invalidData }
-
-            var buffer2 = buffer.subdata(in: 0..<Data.Index(length))
-            buffer = buffer.subdata(in: Int(length)..<buffer.count)
-            buffer2 = try buffer2.gunzipped()
-            var segmentFrames = [BMaskProvider.MaskFrame]()
+            guard Int(seg.offset) >= 16 + Int(segments) * 16,
+                  Int(seg.offset) <= data.count,
+                  Int(length) <= data.count - Int(seg.offset) else { throw BMaskProvider.MaskDecodeError.invalidData }
+            if seg.time > window.upperBound || (i + 1 < num && segmentsData[i + 1].time < window.lowerBound) { continue }
+            let buffer2 = try MaskResourceLimits.inflateSegment(data.subdata(in: Int(seg.offset)..<Int(seg.offset) + Int(length)))
+            var frameCount = 0
+            var cursor = 0
+            defer { SVGBezierPath.resetCache() }
             try autoreleasepool {
-                while buffer2.count > 0 {
+                while cursor < buffer2.count {
                     if Task.isCancelled { return }
-                    guard buffer2.count >= 12 else { throw BMaskProvider.MaskDecodeError.invalidData }
-                    let offset = buffer2[0..<4].withUnsafeBytes({ $0.loadUnaligned(as: UInt32.self) }).bigEndian
-                    let time = buffer2[8..<12].withUnsafeBytes({ $0.loadUnaligned(as: UInt32.self) }).bigEndian
-                    guard Int(offset) <= buffer2.count - 12 else { throw BMaskProvider.MaskDecodeError.invalidData }
+                    frameCount += 1
+                    guard frameCount <= MaskResourceLimits.segmentFrames else { throw BMaskProvider.MaskDecodeError.invalidData }
+                    guard buffer2.count - cursor >= 12 else { throw BMaskProvider.MaskDecodeError.invalidData }
+                    let offset = buffer2[cursor..<cursor + 4].withUnsafeBytes({ $0.loadUnaligned(as: UInt32.self) }).bigEndian
+                    let time = buffer2[cursor + 8..<cursor + 12].withUnsafeBytes({ $0.loadUnaligned(as: UInt32.self) }).bigEndian
+                    guard Int(offset) <= buffer2.count - cursor - 12,
+                          Int(offset) <= MaskResourceLimits.svgBytes * 2 else { throw BMaskProvider.MaskDecodeError.invalidData }
 
                     defer {
-                        buffer2 = buffer2.subdata(in: 12 + Int(offset)..<buffer2.count)
+                        cursor += 12 + Int(offset)
                     }
                     if time == lastTime {
                         continue
                     }
                     lastTime = time
-                    let b64Data = buffer2[12..<12 + Int(offset)]
+                    guard window.contains(time) else { continue }
+                    let b64Data = buffer2[cursor + 12..<cursor + 12 + Int(offset)]
                     guard let encodedString = String(data: b64Data, encoding: .utf8) else { throw BMaskProvider.MaskDecodeError.invalidData }
                     var b64String = encodedString.replacingOccurrences(of: "\n", with: "")
                     b64String = String(b64String.components(separatedBy: ";base64,").last ?? b64String)
                     guard let newb64Data = Data(base64Encoded: b64String),
+                          newb64Data.count <= MaskResourceLimits.svgBytes,
                           let decodedString = String(data: newb64Data, encoding: .utf8) else { throw BMaskProvider.MaskDecodeError.invalidData }
 
                     let paths = SVGBezierPath.paths(fromSVGString: decodedString)
@@ -253,18 +346,24 @@ private actor NetworkMaskDecoder {
                         mergedPath.append(path)
                     }
 
+                    guard mergedPath.bounds.width.isFinite, mergedPath.bounds.height.isFinite,
+                          mergedPath.bounds.width > 0, mergedPath.bounds.height > 0 else {
+                        throw BMaskProvider.MaskDecodeError.invalidData
+                    }
+
                     let coordTransform = CGAffineTransform(translationX: x, y: y).scaledBy(x: videoSize.width / mergedPath.bounds.width, y: videoSize.height / mergedPath.bounds.height)
                     let finalTransform = coordTransform.scaledBy(x: 1, y: -1).translatedBy(x: 0, y: 0 - mergedPath.bounds.height - mergedPath.bounds.origin.y)
                     mergedPath.apply(finalTransform)
                     paddingPaths.forEach { mergedPath.append($0) }
                     let reversedPath = mergedPath.reversing()
-                    segmentFrames.append(BMaskProvider.MaskFrame(time: time, path: reversedPath.cgPath))
+                    guard windowFrames.count < MaskResourceLimits.windowFrames else { throw BMaskProvider.MaskDecodeError.invalidData }
+                    windowFrames.append(BMaskProvider.MaskFrame(time: time, path: reversedPath.cgPath))
                 }
             }
-            SVGBezierPath.resetCache()
             try Task.checkCancellation()
-            await onFrames(segmentFrames)
         }
+        try Task.checkCancellation()
+        await onFrames(windowFrames.sorted { $0.time < $1.time })
     }
 
 }

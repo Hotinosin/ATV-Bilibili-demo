@@ -6,9 +6,26 @@
 //
 
 import AVKit
+import SwiftUI
+
+private struct SpeedNotificationView: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 26))
+            .foregroundStyle(.white)
+            .multilineTextAlignment(.center)
+            .frame(width: 300, height: 60)
+            .background(.black.opacity(0.3), in: RoundedRectangle(cornerRadius: 10))
+            .allowsHitTesting(false)
+            .accessibilityIdentifier("player.speedNotification")
+    }
+}
 
 class SpeedChangerPlugin: NSObject, CommonPlayerPlugin {
-    private var notifyView: UILabel?
+    private var notifyHost: UIHostingController<SpeedNotificationView>?
+    private var notificationTask: Task<Void, Never>?
     private weak var containerView: UIView?
     private weak var player: AVPlayer?
     private weak var playerVC: AVPlayerViewController?
@@ -21,17 +38,52 @@ class SpeedChangerPlugin: NSObject, CommonPlayerPlugin {
     }
 
     private func fadeOutNotifyView() {
-        UIView.animate(withDuration: 1.0, animations: {
-            self.notifyView?.alpha = 0.0 // Fade out to invisible
-        }) { _ in
-            self.notifyView?.removeFromSuperview() // Optionally remove from superview after fading out
+        UIView.animate(withDuration: 1.0) { [weak self] in
+            self?.notifyHost?.view.alpha = 0.0
         }
+    }
+
+    private func scheduleNotificationRemoval() {
+        notificationTask?.cancel()
+        notificationTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
+                self?.fadeOutNotifyView()
+                try await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+                self?.removeNotification()
+                self?.notificationTask = nil
+            } catch { return }
+        }
+    }
+
+    private func removeNotification() {
+        notifyHost?.willMove(toParent: nil)
+        notifyHost?.view.removeFromSuperview()
+        notifyHost?.removeFromParent()
+        notifyHost = nil
+    }
+
+    func playerWillCleanUp(playerVC: AVPlayerViewController) {
+        notificationTask?.cancel()
+        notificationTask = nil
+        removeNotification()
+        containerView = nil
+        player = nil
+        self.playerVC = nil
+    }
+
+    isolated deinit {
+        notificationTask?.cancel()
+        removeNotification()
     }
 
     func playerDidLoad(playerVC: AVPlayerViewController) {
         self.playerVC = playerVC
 
         currentPlaySpeed = Settings.mediaPlayerSpeed
+        playerVC.speeds = []
     }
 
     func playerDidChange(player: AVPlayer) {
@@ -39,7 +91,7 @@ class SpeedChangerPlugin: NSObject, CommonPlayerPlugin {
     }
 
     func playerWillStart(player: AVPlayer) {
-        playerVC?.selectSpeed(AVPlaybackSpeed(rate: currentPlaySpeed.value, localizedName: currentPlaySpeed.name))
+        player.defaultRate = currentPlaySpeed.value
     }
 
     func playerDidStart(player: AVPlayer) {
@@ -49,46 +101,50 @@ class SpeedChangerPlugin: NSObject, CommonPlayerPlugin {
         // 只有在速度不为默认值1时才显示提示
         guard currentPlaySpeed != .default else { return }
 
-        if notifyView == nil {
-            notifyView = UILabel()
-            notifyView?.backgroundColor = UIColor.black.withAlphaComponent(0.3)
-            notifyView?.textColor = UIColor.white
-            containerView?.addSubview(notifyView!)
-            notifyView?.numberOfLines = 0
-            notifyView?.layer.cornerRadius = 10 // Set the corner radius
-            notifyView?.layer.masksToBounds = true // Enable masks to bounds
-            notifyView?.font = UIFont.systemFont(ofSize: 26)
-            notifyView?.textAlignment = NSTextAlignment.center
-            notifyView?.snp.makeConstraints { make in
-                // make.bottom.equalToSuperview().inset(20) // 20 points from the bottom
-                make.center.equalToSuperview() // Center horizontally
-                make.width.equalTo(300) // Set a width (optional)
-                make.height.equalTo(60) // Set a height (optional)
-            }
+        guard let container = containerView else { return }
+        var responder: UIResponder? = container
+        while let current = responder, !(current is UIViewController) { responder = current.next }
+        guard let owner = responder as? UIViewController else { return }
+        let host = UIHostingController(rootView: SpeedNotificationView(text: "播放速度设置为 \(currentPlaySpeed.name)"))
+        host.safeAreaRegions = []
+        host.view.backgroundColor = .clear
+        host.view.isUserInteractionEnabled = false
+        owner.addChild(host)
+        container.addSubview(host.view)
+        host.view.snp.makeConstraints { make in
+            make.center.equalToSuperview()
+            make.width.equalTo(300)
+            make.height.equalTo(60)
         }
-        notifyView?.isHidden = false
-        notifyView?.text = "播放速度设置为 \(currentPlaySpeed.name)"
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            self.fadeOutNotifyView()
-        }
+        host.didMove(toParent: owner)
+        notifyHost = host
+        scheduleNotificationRemoval()
     }
 
     func addMenuItems(current: inout [UIMenuElement]) -> [UIMenuElement] {
         let gearImage = UIImage(systemName: "gearshape")
 
-        let speedActions = PlaySpeed.blDefaults.map { playSpeed in
-            UIAction(title: playSpeed.name, state: currentPlaySpeed == playSpeed ? .on : .off) {
-                [weak self] _ in
-                guard let self else { return }
-                player?.currentItem?.audioTimePitchAlgorithm = .timeDomain
-                playerVC?.selectSpeed(AVPlaybackSpeed(rate: playSpeed.value, localizedName: playSpeed.name))
-                currentPlaySpeed = playSpeed
-            }
+        let speedAction = UIMenu(title: "播放速度", options: [.singleSelection], children: PlaySpeed.blDefaults.map { playSpeed in
+                UIAction(title: playSpeed.name, state: Settings.mediaPlayerSpeed == playSpeed ? .on : .off) { [weak self] _ in
+                    guard let self else { return }
+                    Settings.mediaPlayerSpeed = playSpeed
+                    player?.currentItem?.audioTimePitchAlgorithm = .timeDomain
+                    player?.defaultRate = playSpeed.value
+                    if let player, player.rate != 0 { player.rate = playSpeed.value }
+                    currentPlaySpeed = playSpeed
+                }
+        })
+        let video = UIMenu(title: "视频", image: UIImage(systemName: "film"), identifier: UIMenu.Identifier("video"), children: [speedAction])
+        let contentMatch = UIAction(title: "匹配视频内容", state: Settings.contentMatch ? .on : .off) { [weak self] _ in
+            Settings.contentMatch.toggle()
+            (self?.playerVC?.parent as? CommonPlayerViewController)?.updateMenus()
         }
-        let playSpeedMenu = UIMenu(title: "播放速度", options: [.displayInline, .singleSelection], children: speedActions)
-        let menu = UIMenu(title: "播放设置", image: gearImage, identifier: UIMenu.Identifier(rawValue: "setting"), children: [playSpeedMenu])
-        return [menu]
+        let hdrOnly = UIAction(title: "仅在 HDR 视频匹配视频内容", state: Settings.contentMatchOnlyInHDR ? .on : .off) { [weak self] _ in
+            Settings.contentMatchOnlyInHDR.toggle()
+            (self?.playerVC?.parent as? CommonPlayerViewController)?.updateMenus()
+        }
+        let menu = UIMenu(title: "设置", image: gearImage, identifier: UIMenu.Identifier(rawValue: "setting"), children: [contentMatch, hdrOnly])
+        return [video, menu]
     }
 }
 

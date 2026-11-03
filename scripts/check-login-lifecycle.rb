@@ -18,7 +18,10 @@ swift = <<~SWIFT
   @MainActor final class AccountManager {
       static let shared = AccountManager()
       var registrations = 0
-      func registerAccount(token: String, cookies: String, _ callback: (Bool) -> Void) { registrations += 1; callback(true) }
+      func registerAccount(token: String, cookies: String, isCurrent: () -> Bool, _ callback: (Result<Bool, NSError>) -> Void) {
+          guard isCurrent() else { return }
+          registrations += 1; callback(.success(true))
+      }
   }
   @MainActor final class AppDelegate {
       static let shared = AppDelegate()
@@ -32,6 +35,7 @@ swift = <<~SWIFT
       var validationGeneration = 0
       let loginState = ImageView()
       func generateQRCode(from text: String) -> String? { text }
+      func showLoginFailure(_ error: Error) { assertionFailure("Unexpected storage failure") }
       #{methods}
       #{disappear}
   }

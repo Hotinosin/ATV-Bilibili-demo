@@ -42,7 +42,10 @@ enum PlayInfoResolver {
 
         let matchedEpisode: BangumiInfo.Episode?
         if let epid = resolved.epid, epid > 0 {
-            matchedEpisode = info.episodes.first(where: { $0.id == epid }) ?? info.episodes.first
+            guard let episode = info.findEpisodeById(epid) else {
+                throw ValidationError.argumentInvalid(message: "指定番剧集不存在，无法解析播放信息")
+            }
+            matchedEpisode = episode
         } else {
             matchedEpisode = info.episodes.first(where: { $0.id == info.user_status?.progress?.last_ep_id }) ?? info.episodes.first
         }

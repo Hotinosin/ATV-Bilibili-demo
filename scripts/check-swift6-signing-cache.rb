@@ -3,13 +3,15 @@ require 'open3'
 root = File.expand_path('..', __dir__)
 source = File.read("#{root}/BilibiliLive/Request/WebRequest+WbiSign.swift")
 keys = source[/    final class WbiKeysCache:.*?\n    }/m]
-web_id = source[/        final class WebIdCache:.*?\n        }/m]
-abort 'FAIL: synchronized signing caches missing' unless keys && web_id
+abort 'FAIL: synchronized signing caches missing' unless keys
 swift = <<~SWIFT
   import Foundation
   import Synchronization
   #{keys}
-  #{web_id}
+  enum WebRequest {
+      struct Cache { func clear() {} }
+      static let keyRefresh = Cache(), webRefresh = Cache()
+  }
   let cache = WbiKeysCache.shared
   cache.clear()
   assert(cache.snapshot.imgKey == nil && cache.snapshot.subKey == nil && cache.snapshot.lastUpdate == nil)
@@ -18,15 +20,13 @@ swift = <<~SWIFT
           cache.clear()
       } else {
           let value = String(index)
-          cache.update(imgKey: value, subKey: value)
+          cache.update(imgKey: value, subKey: value, version: cache.snapshot.version)
       }
       let value = cache.snapshot
       assert(value.imgKey == value.subKey)
       assert((value.imgKey == nil) == (value.lastUpdate == nil))
-      WebIdCache.shared.webId = String(index)
-      _ = WebIdCache.shared.webId
   }
-  cache.update(imgKey: "image", subKey: "sub")
+  cache.update(imgKey: "image", subKey: "sub", version: cache.snapshot.version)
   let frozen = cache.snapshot
   cache.clear()
   assert(frozen.imgKey == "image" && frozen.subKey == "sub" && frozen.lastUpdate != nil)

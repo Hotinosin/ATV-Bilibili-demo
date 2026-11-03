@@ -15,7 +15,7 @@ public struct HttpRequest: Sendable {
     var route: String { path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? path }
 }
 public enum HttpResponse: Sendable {
-    public enum Body: Sendable { case text(String) }
+    public enum Body: Sendable { case text(String); case binary(Data) }
     case ok(Body)
     case badRequest(Body?)
     case notFound(Body? = nil)
@@ -38,6 +38,14 @@ public enum HttpResponse: Sendable {
         }
         if case .text(let value) = body { return value }
         return ""
+    }
+    var data: Data {
+        if case .ok(.binary(let data)) = self { return data }
+        return Data(text.utf8)
+    }
+    var contentType: String {
+        if case .ok(.binary) = self { return "video/mp4" }
+        return "text/plain; charset=utf-8"
     }
 }
 
@@ -77,7 +85,7 @@ public final class HttpServer: Sendable {
         return port
     }
     enum ServerError: Error { case notRunning, stoppedDuringStart }
-    public func start(_ port: UInt16) throws {
+    public func start(_ port: UInt16, host: String = "0.0.0.0") throws {
         stop()
         let generation = state.withLock { value in value.generation += 1; value.running = true; return value.generation }
         do {
@@ -87,7 +95,8 @@ public final class HttpServer: Sendable {
                 .childChannelInitializer { [weak self] channel in
                     guard let self else { return channel.close() }
                     let accepted = self.state.withLock { value in
-                        guard value.running, value.generation == generation else { return false }
+                        guard value.running, value.generation == generation,
+                              value.children.count < 16 else { return false }
                         value.children[ObjectIdentifier(channel)] = channel
                         return true
                     }
@@ -99,7 +108,7 @@ public final class HttpServer: Sendable {
                         try channel.pipeline.syncOperations.addHandler(ProtocolEntry(server: self))
                         return channel.eventLoop.makeSucceededVoidFuture()
                     } catch { return channel.eventLoop.makeFailedFuture(error) }
-                }.bind(host: "0.0.0.0", port: Int(port)).wait()
+                }.bind(host: host, port: Int(port)).wait()
             let accepted = state.withLock { value in
                 guard value.running, value.generation == generation else { return false }
                 value.listener = listener; return true
@@ -201,10 +210,10 @@ private final class HTTPHandler: ChannelInboundHandler {
             var headers: [String: String] = [:]
             for (key, value) in head.headers { headers[key.lowercased()] = value }
             let response = server.response(HttpRequest(method: head.method.rawValue, path: head.uri, headers: headers, body: body))
-            let data = Array(response.text.utf8)
+            let data = response.data
             guard data.count <= 4_194_304, context.channel.isWritable else { context.close(promise: nil); return }
             let responseHead = HTTPResponseHead(version: head.version, status: response.status,
-                headers: ["Content-Length": String(data.count), "Content-Type": "text/plain; charset=utf-8", "Connection": "close"])
+                headers: ["Content-Length": String(data.count), "Content-Type": response.contentType, "Connection": "close"])
             context.write(wrapOutboundOut(.head(responseHead)), promise: nil)
             var bytes = context.channel.allocator.buffer(capacity: data.count); bytes.writeBytes(data)
             context.write(wrapOutboundOut(.body(.byteBuffer(bytes))), promise: nil)

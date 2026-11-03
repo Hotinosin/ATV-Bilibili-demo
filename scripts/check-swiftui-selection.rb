@@ -9,7 +9,7 @@ apply = cinema[/    private func applyFilter\(.*?\n    \}/m]
 update = cinema[/    private func updateFilterSelection\(.*?\n    \}/m]
 abort 'FAIL: production selection implementation missing' unless views && apply && update
 abort 'FAIL: selection must update state without replacing the hosted view' if cinema.include?('filterHost.rootView =')
-abort 'FAIL: filter hosting must belong to the collection controller' unless cinema.include?('collectionVC.addChild(filterHost)') && cinema.include?('filterHost.didMove(toParent: collectionVC)')
+abort 'FAIL: filters must be inline SwiftUI grid content' unless cinema.include?('collectionVC.setHeader(filterView)') && !cinema.include?('filterHost')
 swift = <<~SWIFT
   import UIKit
   import SwiftUI
@@ -49,6 +49,8 @@ swift = <<~SWIFT
           assert(size.width.isFinite && size.height.isFinite && size.height > 0)
           season.update([.init(season_id: 13, season_title: "Season 13"), .init(season_id: 12, season_title: nil)], selected: 12)
           assert(season.selected == "12" && season.choices.map(\\.id) == ["13", "12"])
+          season.update([.init(season_id: 999, season_title: "第2季"), .init(season_id: 1, season_title: "第13季"), .init(season_id: 900, season_title: "精编版"), .init(season_id: 300, season_title: "第12季"), .init(season_id: 800, season_title: "第11季")], selected: 1)
+          assert(season.choices.map(\\.id) == ["1", "300", "800", "999", "900"], "season numbers, not IDs, determine descending order")
           print("PASS: actual cumulative filters, initial featured ordering, season order/selection and native SwiftUI hosting")
       }
   }
@@ -64,7 +66,7 @@ Dir.mktmpdir('atv-swiftui-selection-') do |dir|
   puts output unless output.empty?
   abort 'FAIL: SwiftUI selection compilation' unless status.success?
   if ARGV.include?('--simulator')
-    output, status = Open3.capture2e('xcrun', 'simctl', 'spawn', 'booted', binary)
+    output, status = Open3.capture2e('xcrun', 'simctl', 'spawn', ENV.fetch('SIMULATOR_UDID', 'booted'), binary)
     puts output
     abort 'FAIL: SwiftUI selection runtime' unless status.success?
   end

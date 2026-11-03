@@ -5,7 +5,8 @@ source = File.read("#{root}/BilibiliLive/Component/Player/Plugins/DebugPlugin.sw
 timer = source[/debugTimer = Timer\.scheduledTimer.*?\n        }/m]
 guard = source[/guard !debugEnable else \{ return \}/]
 cleanup = source[/isolated deinit \{.*?\n    }/m]
-abort 'FAIL: debug timer boundaries missing' unless timer && guard && cleanup
+stop = source[/    private func stopDebug\(\).*?\n    }/m]
+abort 'FAIL: debug timer boundaries missing' unless timer && guard && cleanup && stop
 network = File.read("#{root}/BilibiliLive/Component/Video/Plugins/BVideoPlayPlugin.swift")
 network_start = network[/    private func startNetworkLogging\(\).*?\n    }/m]
 network_stop = network[/    private func stopNetworkLogging\(\).*?\n    }/m]
@@ -36,15 +37,20 @@ swift = <<~SWIFT
   }
   let networkProbe = NetworkProbe()
   networkProbe.check()
-  @MainActor final class Label { var text: String? }
+  @MainActor final class DisplayState { var text = "" }
+  @MainActor final class OverlayView { var isHidden = false }
+  @MainActor final class Host { let view = OverlayView() }
   @MainActor final class Probe {
       var debugTimer: Timer?
-      var debugView: Label? = Label()
+      let displayState = DisplayState()
+      var debugHost: Host? = Host()
       var ticks = 0
       var debugEnable: Bool { debugTimer?.isValid ?? false }
       func fetchDebugInfo() -> String { ticks += 1; return "tick" }
       func start() { #{guard}; #{timer} }
-      func stop() { debugTimer?.invalidate(); debugTimer = nil }
+      #{stop}
+      func stop() { stopDebug() }
+      func removeDebugOverlay() { debugHost = nil }
       #{cleanup}
   }
   var probe: Probe? = Probe()
@@ -53,14 +59,18 @@ swift = <<~SWIFT
   probe!.start()
   assert(original === probe!.debugTimer)
   RunLoop.current.run(until: Date().addingTimeInterval(1.2))
-  assert(probe!.ticks == 1 && probe!.debugView?.text == "tick")
+  assert(probe!.ticks == 1 && probe!.displayState.text == "tick")
   probe!.stop()
-  assert(original?.isValid == false)
+  assert(original?.isValid == false && probe!.debugHost?.view.isHidden == true)
+  let stopped = probe!.ticks
+  RunLoop.current.run(until: Date().addingTimeInterval(1.1))
+  assert(probe!.ticks == stopped)
   probe!.start()
   let last = probe!.debugTimer
   weak var released = probe
+  weak var releasedHost = probe!.debugHost
   probe = nil
-  assert(released == nil && last?.isValid == false)
+  assert(released == nil && releasedHost == nil && last?.isValid == false)
   print("PASS: actual Swift 6 debug timer callback, duplicate-start guard, stop and isolated teardown")
 SWIFT
 output, status = Open3.capture2e('swift', '-swift-version', '6', '-module-cache-path', '/tmp/atv-performance-check-cache', '-', stdin_data: swift)

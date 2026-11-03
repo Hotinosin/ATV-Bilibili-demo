@@ -8,11 +8,15 @@ methods = methods.sub(/\n}\n\z/, '').gsub('private func', 'func')
 metadata = File.read("#{root}/BilibiliLive/Component/Player/AVPlayerMetaUtils.swift")[/    static func createMetadataItem.*?\n    \}/m] or abort 'Missing metadata helper'
 model = File.read("#{root}/BilibiliLive/Request/WebRequest.swift")[/    struct ViewPoint:.*?\n    \}/m] or abort 'Missing chapter model'
 online = source[/final class VideoOnlineCountPlugin:.*?\n}\n/m] or abort 'Missing online-count plugin'
+online_display = source[/@MainActor final class OnlineCountState:.*?(?=final class VideoOnlineCountPlugin)/m] or abort 'Missing online display state'
+abort 'Online display must remain SwiftUI and noninteractive' unless online_display.include?('allowsHitTesting(false)') && online_display.include?('font(.system(size: 20))') && !online.include?('UILabel()')
+abort 'Online host must be detached on cleanup' unless online.include?('host?.removeFromParent()') && online.include?('host = nil')
 # Layout is unrelated to the refresh lifetime under test; keep its actual task/cleanup methods.
 online = online.sub(/    func addViewToPlayerOverlay.*?\n    }\n/m, '')
 swift = <<~SWIFT
   import AVKit
   import UIKit
+  import SwiftUI
   @MainActor protocol CommonPlayerPlugin {}
   @MainActor enum WebRequest {
       struct Response {
@@ -28,6 +32,7 @@ swift = <<~SWIFT
           return Response(total: "1", show_switch: .init(total: true))
       }
   }
+  #{online_display}
   #{online}
   struct PlayerInfo { #{model} }
   enum AVPlayerMetaUtils { #{metadata} }
@@ -73,15 +78,22 @@ swift = <<~SWIFT
           player.replaceCurrentItem(with: stale)
           let replacement = Task { await probe.updatePlayerCharpter(viewPoints: chapters, player: player) }
           while manager.active == 0 { await Task.yield() }
+          assert(stale.navigationMarkerGroups.first!.timedNavigationMarkers!.count == 20)
           player.replaceCurrentItem(with: item())
           await replacement.value
-          assert(stale.navigationMarkerGroups.isEmpty)
+          assert(stale.navigationMarkerGroups.first!.timedNavigationMarkers![1].items.count == 1)
           let cancelled = player.currentItem!
           let task = Task { await probe.updatePlayerCharpter(viewPoints: chapters, player: player) }
           while manager.active == 0 { await Task.yield() }
           task.cancel()
           await task.value
-          assert(cancelled.navigationMarkerGroups.isEmpty && manager.active == 0)
+          assert(cancelled.navigationMarkerGroups.first!.timedNavigationMarkers![1].items.count == 1 && manager.active == 0)
+          let invalid = PlayerInfo.ViewPoint(type: 1, from: -1, to: 10, content: "Invalid", imgUrl: nil)
+          await probe.updatePlayerCharpter(viewPoints: [chapters[2], invalid, chapters[0]], player: player)
+          let ordered = cancelled.navigationMarkerGroups.first!.timedNavigationMarkers!
+          assert(ordered.count == 2 && CMTimeGetSeconds(ordered[0].timeRange.start) == 0)
+          await probe.updatePlayerCharpter(viewPoints: [], player: player)
+          assert(cancelled.navigationMarkerGroups.isEmpty)
           player.replaceCurrentItem(with: nil)
           print("PASS: actual chapter pipeline writes native AVKit markers in order, reuses images, caps downloads at three and rejects stale/cancelled results")
           var online: VideoOnlineCountPlugin? = VideoOnlineCountPlugin(aid: 1, cid: 2)
@@ -113,7 +125,8 @@ Dir.mktmpdir('atv-chapters-') do |dir|
   puts output unless output.empty?
   abort 'FAIL: native chapter compilation' unless status.success?
   if ARGV.include?('--simulator')
-    output, status = Open3.capture2e('xcrun', 'simctl', 'spawn', 'booted', binary)
+    simulator = ENV.fetch('ATV_SIMULATOR_ID') { abort 'Set ATV_SIMULATOR_ID to an explicit acceptance simulator UUID' }
+    output, status = Open3.capture2e('xcrun', 'simctl', 'spawn', simulator, binary)
     puts output
     abort 'FAIL: native chapter execution' unless status.success?
   end

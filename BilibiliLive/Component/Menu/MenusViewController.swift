@@ -5,30 +5,8 @@
 //  Created by ManTie on 2024/7/4.
 //
 
-import Alamofire
-import Kingfisher
-import SwiftyJSON
+import SwiftUI
 import UIKit
-
-private final class AccountHeaderControl: UIControl {
-    weak var titleLabel: UILabel?
-    override var canBecomeFocused: Bool { true }
-
-    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
-        super.didUpdateFocus(in: context, with: coordinator)
-        coordinator.addCoordinatedAnimations {
-            self.backgroundColor = self.isFocused ? .white : .clear
-            self.titleLabel?.textColor = self.isFocused ? .black : UIColor(named: "titleColor")
-        }
-    }
-
-    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        super.pressesEnded(presses, with: event)
-        if presses.contains(where: { $0.type == .select }) {
-            sendActions(for: .primaryActionTriggered)
-        }
-    }
-}
 
 class MenusViewController: UIViewController, BLTabBarContentVCProtocol {
     private enum FocusDestination {
@@ -40,85 +18,67 @@ class MenusViewController: UIViewController, BLTabBarContentVCProtocol {
         return UIStoryboard(name: "Main", bundle: Bundle.main).instantiateViewController(identifier: String(describing: self)) as! MenusViewController
     }
 
+    // Keep storyboard connections until the scene can be migrated separately.
     @IBOutlet var contentView: UIView!
     @IBOutlet var avatarImageView: UIImageView!
-    @IBOutlet var usernameLabel: UILabel! {
-        didSet {
-            usernameLabel.text = "主页"
-        }
-    }
-
+    @IBOutlet var usernameLabel: UILabel!
     @IBOutlet var leftCollectionView: BSCollectionVIew!
-    weak var currentViewController: UIViewController?
-    private var menuIsShowing = false
-    private var menuRecognizer: UITapGestureRecognizer?
-    private var selectMenuItem: CellModel?
-    private let focusToMenuView = FocusToMenuView()
-    private let accountButton = AccountHeaderControl()
-    private var focusDestination = FocusDestination.menu
-
-    @IBOutlet var menusView: UIView! {
-        didSet {
-            if #available(tvOS 26.0, *) {
-                menusView.setGlassEffectView(style: .regular,
-                                             cornerRadius: lessBigSornerRadius,
-                                             tintColor: UIColor(named: "mainBgColor")?.withAlphaComponent(0.9))
-
-            } else {
-                menusView.setBlurEffectView(cornerRadius: lessBigSornerRadius)
-                menusView.layer.borderColor = UIColor.lightGray.cgColor
-                menusView.layer.borderWidth = 0.5
-            }
-            menusView.layer.shadowColor = UIColor.black.cgColor
-            menusView.layer.shadowOffset = .zero
-            updateMenuCornerRadius(lessBigSornerRadius)
-            menusView.alpha = 0
-            menusView.removeFromSuperview()
-        }
-    }
-
-    @IBOutlet var homeIcon: UIImageView! {
-        didSet {
-            homeIcon.setImageColor(color: .gray)
-            homeIcon.alpha = 0
-        }
-    }
-
+    @IBOutlet var menusView: UIView!
+    @IBOutlet var homeIcon: UIImageView!
     @IBOutlet var menusLeft: NSLayoutConstraint!
     @IBOutlet var menusViewHeight: NSLayoutConstraint!
-
     @IBOutlet var vcLeft: NSLayoutConstraint!
     @IBOutlet var collectionTop: NSLayoutConstraint!
     @IBOutlet var headViewLeading: NSLayoutConstraint!
     @IBOutlet var headingViewTop: NSLayoutConstraint!
     @IBOutlet var accountHeaderHeight: NSLayoutConstraint!
     @IBOutlet var avatarWidth: NSLayoutConstraint!
-
     @IBOutlet var menuViewWidth: NSLayoutConstraint!
 
+    weak var currentViewController: UIViewController?
     var focusableView = true
-
-    var userName = ""
-
     var cellModels = [CellModel]()
+    private let sidebarState = MainSidebarState()
+    private var sidebarHost: UIHostingController<MainSidebarView>?
+    private let focusToMenuView = FocusToMenuView()
+    private var focusDestination = FocusDestination.content
+    private var menuRecognizer: UITapGestureRecognizer?
+    private var menuObserver: NSObjectProtocol?
+
     override func viewDidLoad() {
         super.viewDidLoad()
         setupData()
-        leftCollectionView.reloadData()
-        leftCollectionView.register(BLMenuLineCollectionViewCell.self, forCellWithReuseIdentifier: "cell")
-        accountButton.layer.cornerRadius = 26
-        accountButton.isHidden = true
-        accountButton.accessibilityLabel = "账号，退出登录"
-        accountButton.titleLabel = usernameLabel
-        accountButton.addTarget(self, action: #selector(actionLogout), for: .primaryActionTriggered)
-        if let header = avatarImageView.superview {
-            header.insertSubview(accountButton, at: 0)
-            accountButton.snp.makeConstraints { make in
-                make.edges.equalToSuperview()
-            }
-        }
-        leftCollectionView.selectItem(at: IndexPath(row: 0, section: 0), animated: false, scrollPosition: .top)
-        collectionView(leftCollectionView, didSelectItemAt: IndexPath(row: 0, section: 0))
+        sidebarState.items = cellModels.map { .init(title: $0.title, icon: $0.iconImage) }
+
+        leftCollectionView.dataSource = nil
+        leftCollectionView.delegate = nil
+        menusView.removeFromSuperview()
+        menusView.subviews.forEach { $0.removeFromSuperview() }
+        homeIcon.removeFromSuperview()
+
+        let host = UIHostingController(rootView: MainSidebarView(
+            state: sidebarState,
+            onSelect: { [weak self] in self?.selectMenu(at: $0) },
+            onFocus: { [weak self] in self?.focusMenu(at: $0) },
+            onAccount: { [weak self] in self?.actionLogout() },
+            onContent: { [weak self] in self?.handleRightPress() }
+        ))
+        sidebarHost = host
+        addChild(host)
+        host.safeAreaRegions = []
+        host.view.backgroundColor = .clear
+        host.view.clipsToBounds = false
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(host.view)
+        // Twenty points around the visual sidebar leave room for focus scaling.
+        NSLayoutConstraint.activate([
+            host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
+            host.view.topAnchor.constraint(equalTo: view.topAnchor, constant: 10),
+            host.view.widthAnchor.constraint(equalToConstant: 360),
+            host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -10),
+        ])
+        host.didMove(toParent: self)
+
         contentView.addSubview(focusToMenuView)
         focusToMenuView.snp.makeConstraints { make in
             make.left.equalToSuperview().offset(33)
@@ -126,183 +86,127 @@ class MenusViewController: UIViewController, BLTabBarContentVCProtocol {
             make.width.equalTo(1)
         }
         WebRequest.requestLoginInfo { [weak self] response in
-            switch response {
-            case let .success(json):
-                self?.avatarImageView.kf.setImage(with: URL(string: json["face"].stringValue))
-                self?.userName = json["uname"].stringValue
-            case .failure:
-                break
-            }
+            guard let self, case let .success(json) = response else { return }
+            sidebarState.avatarURL = URL(string: json["face"].stringValue)
+            sidebarState.userName = json["uname"].stringValue
         }
-        menusLeft.constant = 40
-
         view.backgroundColor = UIColor(named: "mainBgColor")
-
-        NotificationCenter.default.removeObserver(self)
-        NotificationCenter.default.addObserver(forName: EVENT_COLLECTION_TO_SHOW_MENU, object: nil, queue: .main) { [weak self] _ in
+        menuObserver = NotificationCenter.default.addObserver(
+            forName: EVENT_COLLECTION_TO_SHOW_MENU, object: nil, queue: .main
+        ) { [weak self] _ in
             MainActor.assumeIsolated { self?.showMenus() }
         }
-
-        menuRecognizer = UITapGestureRecognizer(target: self, action: #selector(handleMenuPress))
-        menuRecognizer?.allowedPressTypes = [NSNumber(value: UIPress.PressType.menu.rawValue)]
-        view.addGestureRecognizer(menuRecognizer!)
-        view.addSubview(menusView)
-        menusView.snp.makeConstraints { make in
-            make.top.left.equalTo(30)
-        }
-        menusView.alpha = 1
-        homeIcon.alpha = 1
-        hiddenMenus()
+        let recognizer = UITapGestureRecognizer(target: self, action: #selector(handleMenuPress))
+        recognizer.allowedPressTypes = [NSNumber(value: UIPress.PressType.menu.rawValue)]
+        menuRecognizer = recognizer
+        view.addGestureRecognizer(recognizer)
+        selectMenu(at: 0)
     }
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        avatarImageView.layer.cornerRadius = avatarImageView.bounds.width / 2
+    isolated deinit {
+        if let menuObserver { NotificationCenter.default.removeObserver(menuObserver) }
     }
 
     @objc func handleMenuPress() {
+        guard presentedViewController == nil else { return }
+        if let segment = currentViewController as? SegmentViewController {
+            segment.handleBackNavigation()
+            return
+        }
         NotificationCenter.default.post(name: EVENT_COLLECTION_TO_TOP, object: nil)
     }
 
     @objc func handleRightPress() {
         hiddenMenus(focusContent: true)
     }
+
     func showMenus() {
-        guard !menuIsShowing else { return }
+        guard !sidebarState.isExpanded else { return }
         focusDestination = .menu
-
-        BLAfter(afterTime: 0.1) {
-            // 先轻微预备动画（让 UI 有呼吸感）
-            UIView.animate(withDuration: 0.15, delay: 0, options: [.curveEaseOut]) {
-                self.menusView.transform = CGAffineTransform(scaleX: 0.97, y: 0.97)
-            } completion: { _ in
-                UIView.animate(withDuration: 0.45,
-                          delay: 0,
-                          usingSpringWithDamping: 0.8,
-                          initialSpringVelocity: 0.5) {
-                    if let recognizer = self.menuRecognizer {
-                        self.view.removeGestureRecognizer(recognizer)
-                    }
-
-                    // 渐变显示子元素
-                    self.leftCollectionView.alpha = 1
-                    self.homeIcon.alpha = 0
-
-                    // 调整布局常量
-                    self.collectionTop.constant = 40
-                    self.menusViewHeight.constant = 1020
-                    self.headViewLeading.constant = 20
-                    self.headingViewTop.constant = 20
-                    self.accountHeaderHeight.constant = 64
-                    self.avatarWidth.constant = 60
-                    self.usernameLabel.font = .systemFont(ofSize: 26, weight: .semibold)
-                    self.menuViewWidth.constant = 320
-                    self.updateMenuCornerRadius(bigSornerRadius)
-
-                    // 阴影更柔和
-                    self.menusView.layer.shadowOpacity = 0.3
-                    self.menusView.layer.shadowRadius = 18
-                    self.menusView.transform = .identity
-
-                    // label 动画
-                    UIView.transition(with: self.usernameLabel,
-                                      duration: 0.3,
-                                      options: [.transitionCrossDissolve]) {
-                        self.usernameLabel.text = self.userName
-                    }
-                    self.usernameLabel.transform = CGAffineTransform(scaleX: 1.01, y: 1.01)
-                    self.usernameLabel.alpha = 0.6
-                    self.view.layoutIfNeeded()
-                } completion: { _ in
-                    // 平滑过渡
-                    BLAnimate(withDuration: 0.3) {
-                        self.usernameLabel.transform = .identity
-                        self.usernameLabel.alpha = 1
-                    }
-                    self.menuIsShowing = true
-                    self.accountButton.isHidden = false
-                    self.view.setNeedsFocusUpdate()
-                    self.view.updateFocusIfNeeded()
-                }
-            }
+        if let menuRecognizer { view.removeGestureRecognizer(menuRecognizer) }
+        sidebarState.isExpanded = true
+        sidebarState.focusRequest += 1
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.sidebarState.isExpanded else { return }
+            self.setNeedsFocusUpdate()
+            self.updateFocusIfNeeded()
         }
     }
-    
+
     func hiddenMenus(isHiddenSubView: Bool = false, focusContent: Bool = false) {
-        UIView.animate(withDuration: 0.4,
-                  delay: 0,
-                  usingSpringWithDamping: 0.85,
-                  initialSpringVelocity: 0.5) {
-            self.leftCollectionView.alpha = 0
-            self.homeIcon.alpha = isHiddenSubView ? 0 : 1
-
-            // 缩回布局
-            self.collectionTop.constant = 0
-            self.menusViewHeight.constant = 64
-            self.headViewLeading.constant = 16
-            self.headingViewTop.constant = 7
-            self.accountHeaderHeight.constant = 50
-            self.avatarWidth.constant = 50
-            self.usernameLabel.font = .systemFont(ofSize: 22, weight: .semibold)
-            self.menuViewWidth.constant = 200
-            self.updateMenuCornerRadius(30)
-
-            // 模糊阴影逐渐减弱
-            self.menusView.layer.shadowOpacity = 0.1
-            self.menusView.layer.shadowRadius = 6
-
-            // usernameLabel 动画
-            UIView.transition(with: self.usernameLabel,
-                              duration: 0.3,
-                              options: [.transitionCrossDissolve]) {
-                self.usernameLabel.text = self.selectMenuItem?.title
-            }
-            self.usernameLabel.transform = CGAffineTransform(scaleX: 0.95, y: 0.95)
-            self.usernameLabel.alpha = 0.8
-
-            self.view.layoutIfNeeded()
-        } completion: { _ in
-            UIView.animate(withDuration: 0.25) {
-                self.usernameLabel.transform = .identity
-                self.usernameLabel.alpha = 1
-            }
-            self.menuIsShowing = false
-            self.accountButton.isHidden = true
-
-            if focusContent {
-                self.focusDestination = .content
-                self.contentView.bringSubviewToFront(self.focusToMenuView)
-                self.view.setNeedsFocusUpdate()
-                self.view.updateFocusIfNeeded()
-            }
-
-            if let recognizer = self.menuRecognizer {
-                self.view.addGestureRecognizer(recognizer)
+        sidebarState.isExpanded = false
+        sidebarState.showsReturnIndicator = !isHiddenSubView
+        if let menuRecognizer, menuRecognizer.view == nil {
+            view.addGestureRecognizer(menuRecognizer)
+        }
+        if focusContent {
+            focusDestination = .content
+            contentView.bringSubviewToFront(focusToMenuView)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.sidebarState.isExpanded else { return }
+                (self.currentViewController as? SegmentViewController)?.focusTopTabs()
+                self.setNeedsFocusUpdate()
+                self.updateFocusIfNeeded()
             }
         }
     }
 
     override var preferredFocusEnvironments: [UIFocusEnvironment] {
-        switch focusDestination {
-        case .menu:
-            return [leftCollectionView]
-        case .content:
-            guard let currentViewController else { return [contentView] }
-            let preferred = currentViewController.preferredFocusEnvironments
-            return preferred.isEmpty ? [currentViewController.view] : preferred
+        if focusDestination == .menu, sidebarState.isExpanded, let sidebarHost {
+            return [sidebarHost.view]
+        }
+        guard let currentViewController else { return [contentView] }
+        let preferred = currentViewController.preferredFocusEnvironments
+        return preferred.isEmpty ? [currentViewController.view] : preferred
+    }
+
+    private func isSidebarFocus(_ focusedView: UIView?) -> Bool {
+        guard let focusedView, let sidebarHost else { return false }
+        return focusedView.isDescendant(of: sidebarHost.view)
+    }
+
+    override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
+        // The left-edge rail is a directional entry, not an empty-page fallback target.
+        if !context.focusHeading.contains(.left), context.nextFocusedView === focusToMenuView { return false }
+        if sidebarState.isExpanded,
+           isSidebarFocus(context.previouslyFocusedView),
+           !isSidebarFocus(context.nextFocusedView),
+           !context.focusHeading.contains(.right),
+           context.focusHeading != [] {
+            return false
+        }
+        return super.shouldUpdateFocus(in: context)
+    }
+
+    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+        super.didUpdateFocus(in: context, with: coordinator)
+        if sidebarState.isExpanded,
+           isSidebarFocus(context.previouslyFocusedView),
+           !isSidebarFocus(context.nextFocusedView),
+           context.nextFocusedView != nil,
+           context.focusHeading.contains(.right) {
+            focusDestination = .content
+            hiddenMenus(focusContent: true)
         }
     }
 
-    private func updateMenuCornerRadius(_ radius: CGFloat) {
-        menusView.layer.cornerRadius = radius
-        menusView.layer.masksToBounds = false
-        if #available(tvOS 26.0, *) {
-            menusView.subviews.compactMap { $0 as? UIVisualEffectView }.first?.cornerConfiguration = .corners(radius: .fixed(radius))
+    private func focusMenu(at index: Int?) {
+        guard sidebarState.isExpanded, let index,
+              cellModels.indices.contains(index),
+              Settings.sideMenuAutoSelectChange,
+              cellModels[index].autoSelect != false,
+              sidebarState.selectedIndex != index else { return }
+        selectMenu(at: index, automatically: true)
+    }
+
+    private func selectMenu(at index: Int, automatically: Bool = false) {
+        guard cellModels.indices.contains(index) else { return }
+        let model = cellModels[index]
+        sidebarState.selectedIndex = index
+        if let vc = model.contentVC {
+            setViewController(vc: vc, isHiddenMenus: !automatically)
         }
+        model.action?()
     }
 
     func setupData() {
@@ -353,26 +257,27 @@ class MenusViewController: UIViewController, BLTabBarContentVCProtocol {
             .init(title: "热门视频", contentVC: HotViewController()),
             .init(title: "每周必看", contentVC: WeeklyWatchViewController()),
         ]
-        cellModels.append(CellModel(iconImage: UIImage(systemName: "livephoto.play"), title: "热门", contentVC: hotViewController))
+        cellModels.append(CellModel(iconImage: UIImage(systemName: "flame"), title: "热门", contentVC: hotViewController))
 
-        cellModels.append(CellModel(iconImage: UIImage(systemName: "theatermasks.circle"), title: "排行榜", contentVC: RankingViewController()))
+        cellModels.append(CellModel(iconImage: UIImage(systemName: "chart.bar.xaxis"), title: "排行榜", contentVC: RankingViewController()))
         cellModels.append(CellModel(iconImage: UIImage(systemName: "gear"), title: "设置", contentVC: SettingsViewController()))
     }
 
     func setViewController(vc: UIViewController, isHiddenMenus: Bool = true) {
-        currentViewController?.willMove(toParent: nil)
-        currentViewController?.view.removeFromSuperview()
-        currentViewController?.removeFromParent()
+        if currentViewController !== vc {
+            currentViewController?.willMove(toParent: nil)
+            currentViewController?.view.removeFromSuperview()
+            currentViewController?.removeFromParent()
 
-        currentViewController = vc
-        addChild(vc)
-        contentView.addSubview(vc.view)
-        vc.view.makeConstraintsToBindToSuperview()
-        vc.didMove(toParent: self)
-        contentView.bringSubviewToFront(focusToMenuView)
-
-        BLAfter(afterTime: 0.3) {
-            self.hiddenMenus(isHiddenSubView: true, focusContent: true)
+            currentViewController = vc
+            addChild(vc)
+            contentView.addSubview(vc.view)
+            vc.view.makeConstraintsToBindToSuperview()
+            vc.didMove(toParent: self)
+            contentView.bringSubviewToFront(focusToMenuView)
+        }
+        if isHiddenMenus {
+            hiddenMenus(isHiddenSubView: true, focusContent: true)
         }
     }
 
@@ -382,11 +287,17 @@ class MenusViewController: UIViewController, BLTabBarContentVCProtocol {
 
     @objc func actionLogout() {
         let alert = UIAlertController(title: "确定登出？", message: nil, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "确定", style: .default) {
-            _ in
-            ApiRequest.logout { _ in
-                WebRequest.logout {
+        alert.addAction(UIAlertAction(title: "确定", style: .default) { [weak self] _ in
+            let cookies = AccountManager.shared.activeAccount?.cookies ?? []
+            ApiRequest.logout { [weak self] result in
+                switch result {
+                case .success:
+                    WebRequest.logout(cookies: cookies)
                     AppDelegate.shared.showLogin()
+                case let .failure(error):
+                    let failure = UIAlertController(title: "退出失败", message: error.localizedDescription, preferredStyle: .alert)
+                    failure.addAction(UIAlertAction(title: "好", style: .cancel))
+                    self?.present(failure, animated: true)
                 }
             }
         })
@@ -404,53 +315,6 @@ class MenusViewController: UIViewController, BLTabBarContentVCProtocol {
                 print("send reload to \(reloadVC)")
                 reloadVC.reloadData()
             }
-        }
-    }
-}
-
-extension MenusViewController: UICollectionViewDataSource {
-    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "cell", for: indexPath) as! BLMenuLineCollectionViewCell
-        cell.titleLabel.text = cellModels[indexPath.item].title
-        if let icon = cellModels[indexPath.item].iconImage {
-            cell.iconImageView.image = icon.withRenderingMode(.alwaysTemplate)
-        }
-        return cell
-    }
-
-    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-        return cellModels.count
-    }
-}
-
-extension MenusViewController: UICollectionViewDelegate {
-    func collectionView(_ collectionView: UICollectionView,
-                        shouldUpdateFocusIn context: UICollectionViewFocusUpdateContext) -> Bool
-    {
-        let isLeavingMenu = context.previouslyFocusedIndexPath != nil && context.nextFocusedIndexPath == nil
-        let movesToAccount = context.focusHeading.contains(.up) && context.nextFocusedView === accountButton
-        if isLeavingMenu && !context.focusHeading.contains(.right) && !movesToAccount {
-            return false
-        }
-        return true
-    }
-
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        let model = cellModels[indexPath.item]
-        if let vc = model.contentVC {
-            setViewController(vc: vc)
-        }
-        selectMenuItem = model
-        model.action?()
-    }
-
-    func collectionView(_ collectionView: UICollectionView, didUpdateFocusIn context: UICollectionViewFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
-        // 检查新的焦点是否是UICollectionViewCell，失去焦点后隐藏菜单
-        guard context.nextFocusedIndexPath != nil else {
-            if context.nextFocusedView !== accountButton {
-                hiddenMenus()
-            }
-            return
         }
     }
 }

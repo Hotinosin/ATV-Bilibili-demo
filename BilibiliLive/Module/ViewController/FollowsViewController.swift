@@ -15,10 +15,9 @@ class FollowsViewController: StandardVideoCollectionViewController<DynamicFeedDa
     override func setupCollectionView() {
         super.setupCollectionView()
         collectionVC.pageSize = 1
-        collectionVC.isShowCove = true
         collectionVC.showHeader = false
         collectionVC.loadViewIfNeeded()
-        collectionVC.collectionView.contentInset.top = SegmentViewController.contentTopInset
+        collectionVC.contentInset.top = SegmentViewController.contentTopInset
     }
 
     override func request(page: Int) async throws -> [DynamicFeedData] {
@@ -34,6 +33,7 @@ class FollowsViewController: StandardVideoCollectionViewController<DynamicFeedDa
     override func goDetail(with feed: DynamicFeedData) {
         let epid = feed.modules.module_dynamic.major?.pgc?.epid
         let detailVC = VideoDetailViewController.create(aid: feed.aid, cid: feed.cid, epid: epid)
+        if epid == nil { configurePrefetch(for: detailVC, record: feed) }
         detailVC.present(from: self)
     }
 

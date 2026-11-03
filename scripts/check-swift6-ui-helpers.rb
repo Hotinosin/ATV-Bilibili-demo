@@ -22,12 +22,12 @@ swift = <<~SWIFT
           model.enabled = true
           assert(UserDefaults.standard.bool(forKey: key))
           assert(Model().enabled)
-          let controllers = ["简介", "相关视频", "评论", "视频选集"].map { title in
+          let controllers = ["简介", "互动", "评论", "视频选集", "合集"].map { title in
               let controller = UIViewController()
               controller.title = title
               return controller
           }
-          assert(sortedVideoInfoControllers(controllers).map { $0.title! } == ["评论", "视频选集", "相关视频", "简介"])
+          assert(sortedVideoInfoControllers(controllers).map { $0.title! } == ["合集", "评论", "简介", "互动", "视频选集"])
           print("PASS: actual UI helpers preserve settings persistence and tab order")
       }
   }

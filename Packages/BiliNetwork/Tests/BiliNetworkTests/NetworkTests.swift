@@ -66,17 +66,24 @@ final class NetworkTests: XCTestCase {
         let current = Mutex<NVASession?>(nil)
         let frames = Mutex<[NVASession.NVAFrame]>([])
         server["/subtitle"] = { request in .ok(.text(request.queryParams.first?.1 ?? "missing")) }
+        server["/binary"] = { _ in .ok(.binary(Data([0, 255, 128, 1]))) }
         server["/projection"] = { _ in .nva(NVAConfiguration(uuid: "fixture",
             didConnect: { session in current.withLock { $0 = session } },
             processor: { session, frame in
                 frames.withLock { $0.append(frame) }
                 session.sendReply(content: ["volume": 30])
             })) }
-        try server.start(0)
+        try server.start(0, host: "127.0.0.1")
         let http = try Peer(port: server.port())
         try http.send(Data("GET /subtitle?u=hello%20world HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8))
         XCTAssertTrue(try http.header().hasPrefix("HTTP/1.1 200 OK"))
         XCTAssertEqual(try http.read(count: 11), Data("hello world".utf8))
+        let binary = try Peer(port: server.port())
+        try binary.send(Data("GET /binary HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8))
+        let binaryHeader = try binary.header()
+        XCTAssertTrue(binaryHeader.contains("video/mp4"))
+        XCTAssertTrue(binaryHeader.contains("Content-Length: 4"))
+        XCTAssertEqual(try binary.read(count: 4), Data([0, 255, 128, 1]))
 
         let command: [UInt8] = [0xe0, 3, 0, 0, 0, 1, 1, 3, 100, 109, 67, 4, 80, 108, 97, 121, 0, 0, 0, 2, 123, 125]
         for index in 0..<20 {

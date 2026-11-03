@@ -2,94 +2,78 @@
 //  UpSpaceViewController.swift
 //  BilibiliLive
 //
-//  Created by yicheng on 2022/10/20.
-//
 
-import Foundation
-import Kingfisher
-import SnapKit
+import SwiftUI
 import UIKit
 
 class UpSpaceViewController: StandardVideoCollectionViewController<ApiRequest.UpSpaceListData> {
     var mid: Int!
-
     private var lastAid: Int?
-    private var sortByPlayCount = false
-    private var info: WebRequest.UpSpaceInfo?
-    private var relation: WebRequest.UpSpaceRelation?
-    private let blockedMessageLabel = UILabel()
+    private let headerState = UpSpaceHeaderState()
+    private var followRevision = 0
 
     override func setupCollectionView() {
         super.setupCollectionView()
-        setupBlockedMessageLabel()
         collectionVC.showHeader = true
-        collectionVC.customHeaderConfig = FeedHeaderConfig(
-            viewType: UpSpaceTitleSupplementaryView.self,
-            estimatedHeight: 80
-        ) { [weak self] headerView, indexPath in
-            headerView.nameLabel.text = self?.info?.name ?? "-"
-            headerView.despLabel.text = self?.info?.sign ?? "-"
-            if let avatar = self?.info?.avatar(size: 240) {
-                headerView.imageView.kf.setImage(with: avatar, options: [.processor(DownsamplingImageProcessor(size: CGSize(width: 80, height: 80))), .processor(RoundCornerImageProcessor(radius: .widthFraction(0.5))), .cacheSerializer(FormatIndicatedCacheSerializer.png)])
-            }
-            headerView.mid = self?.mid
-            headerView.followButton.isOn = self?.info?.is_followed ?? false
-            headerView.blockButton.isOn = self?.relation?.is_blocked ?? false
-            headerView.followButton.isHidden = self?.relation?.is_blocked ?? false
-            headerView.onBlockTapped = { [weak self, weak headerView] isBlocked in
-                headerView?.followButton.isHidden = isBlocked
-                self?.reloadData()
-            }
-            headerView.sortButton.isOn = self?.sortByPlayCount ?? false
-            headerView.onSortTapped = { [weak self] byPlayCount in
-                self?.sortByPlayCount = byPlayCount
-                self?.reloadData()
-            }
-        }
+        collectionVC.setHeader(UpSpaceHeaderView(
+            state: headerState,
+            onFollow: { [weak self] followed in
+                guard let self, let mid, !headerState.followInFlight else { return }
+                headerState.followInFlight = true
+                followRevision += 1
+                WebRequest.follow(mid: mid, follow: followed) { [weak self] result in
+                    guard let self, self.mid == mid else { return }
+                    self.headerState.followInFlight = false
+                    self.followRevision += 1
+                    switch result {
+                    case .success: self.headerState.followed = followed
+                    case let .failure(error): self.headerState.followError = error.localizedDescription
+                    }
+                }
+            },
+            onBlock: { [weak self] blocked in self?.setBlocked(blocked) },
+            onSort: { [weak self] _ in self?.reloadData() }
+        ))
         collectionVC.pageSize = 20
     }
 
-    private func setupBlockedMessageLabel() {
-        view.addSubview(blockedMessageLabel)
-        blockedMessageLabel.snp.makeConstraints { make in
-            make.center.equalToSuperview()
-            make.leading.greaterThanOrEqualToSuperview().offset(40)
-            make.trailing.lessThanOrEqualToSuperview().offset(-40)
+    private func setBlocked(_ blocked: Bool) {
+        guard !headerState.blockInFlight, let mid else { return }
+        let previous = headerState.blocked
+        headerState.blockInFlight = true
+        headerState.blocked = blocked
+        WebRequest.block(mid: mid, block: blocked) { [weak self] result in
+            guard let self else { return }
+            headerState.blockInFlight = false
+            switch result {
+            case .success: reloadData()
+            case let .failure(error):
+                headerState.blocked = previous
+                Logger.warn(error)
+            }
         }
-        blockedMessageLabel.text = "无法查看空间内容，请将该用户移除黑名单"
-        blockedMessageLabel.font = UIFont.systemFont(ofSize: 28, weight: .medium)
-        blockedMessageLabel.textColor = UIColor(named: "titleColor") ?? .white
-        blockedMessageLabel.textAlignment = .center
-        blockedMessageLabel.numberOfLines = 0
-        blockedMessageLabel.isHidden = true
-    }
-
-    private func updateBlockedState() {
-        let isBlocked = relation?.is_blocked ?? false
-        blockedMessageLabel.isHidden = !isBlocked
     }
 
     override func request(page: Int) async throws -> [ApiRequest.UpSpaceListData] {
         if page == 1 { lastAid = nil }
-
+        let revision = followRevision
         async let infoTask = WebRequest.requestUpSpaceInfo(mid: mid)
         async let relationTask = WebRequest.requestUpSpaceRelation(mid: mid)
-
-        info = try await infoTask
-        relation = try await relationTask
-
-        // Update UI on main thread
-        await MainActor.run {
-            updateBlockedState()
+        let (info, relation) = try await (infoTask, relationTask)
+        try Task.checkCancellation()
+        headerState.name = info.name
+        headerState.sign = info.sign
+        headerState.avatar = info.avatar(size: 240)
+        if revision == followRevision, !headerState.followInFlight {
+            headerState.followed = info.is_followed
         }
-
-        // If user is blocked, return empty array
-        if relation?.is_blocked == true {
-            return []
-        }
-
-        let res = try await ApiRequest.requestUpSpaceVideo(mid: mid, lastAid: lastAid, order: sortByPlayCount ? "click" : "pubdate")
-        lastAid = res.last?.aid
-        return res
+        headerState.blocked = relation.is_blocked
+        collectionVC.overlayMessage = relation.is_blocked ? "无法查看空间内容，请将该用户移除黑名单" : nil
+        if relation.is_blocked { return [] }
+        let records = try await ApiRequest.requestUpSpaceVideo(mid: mid, lastAid: lastAid,
+                                                              order: headerState.sortByPlayCount ? "click" : "pubdate")
+        try Task.checkCancellation()
+        lastAid = records.last?.aid
+        return records
     }
 }

@@ -14,7 +14,7 @@ class WeeklyWatchViewController: StandardVideoCollectionViewController<VideoDeta
         super.setupCollectionView()
         collectionVC.showHeader = true
         collectionVC.loadViewIfNeeded()
-        collectionVC.collectionView.contentInset.top = SegmentViewController.contentTopInset
+        collectionVC.contentInset.top = SegmentViewController.contentTopInset
     }
 
     override func supportPullToLoad() -> Bool {

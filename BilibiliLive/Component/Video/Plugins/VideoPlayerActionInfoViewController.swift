@@ -6,119 +6,58 @@
 //
 
 import AVKit
+import SwiftUI
 import UIKit
 
-final class VideoPlayerInfoActionCell: BLMotionCollectionViewCell {
-    struct ViewModel: Hashable {
-        let title: String
-        let valueText: String
-        let imageName: String
-        let selectedImageName: String
-        let isOn: Bool
+struct ActionCardModel: Hashable {
+    let title: String
+    let valueText: String
+    let imageName: String
+    let selectedImageName: String
+    let isOn: Bool
+}
+
+private struct VideoPlayerActionCard: View {
+    let model: ActionCardModel
+    let focused: Bool
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: moreLittleSornerRadius, style: .continuous)
     }
 
-    private let blurView = UIVisualEffectView()
-    private let focusedBackgroundView = UIView()
-    private let imageView = UIImageView()
-    private let titleLabel = UILabel()
-    private let valueLabel = UILabel()
-    private var viewModel: ViewModel?
-
-    override func setup() {
-        super.setup()
-        scaleFactor = prominentFocusScale
-        if #available(tvOS 26.0, *) {
-            blurView.effect = UIGlassEffect(style: .clear)
-        } else {
-            blurView.effect = UIBlurEffect(style: .dark)
+    var body: some View {
+        VStack(spacing: 0) {
+            Image(systemName: model.isOn ? model.selectedImageName : model.imageName)
+                .font(.system(size: 40, weight: .semibold))
+                .frame(width: 54, height: 54)
+            Text(model.title)
+                .font(.system(size: 30, weight: .semibold))
+                .lineLimit(2)
+                .padding(.top, 18)
+            Text(model.valueText)
+                .font(.system(size: 24, weight: .medium))
+                .foregroundStyle(.white.opacity(0.8))
+                .lineLimit(1)
+                .padding(.top, 10)
+            Spacer(minLength: 24)
         }
-        contentView.addSubview(blurView)
-        blurView.translatesAutoresizingMaskIntoConstraints = false
-        blurView.layer.cornerRadius = moreLittleSornerRadius
-        blurView.layer.cornerCurve = .continuous
-        blurView.clipsToBounds = true
-
-        focusedBackgroundView.backgroundColor = UIColor.white.withAlphaComponent(0.18)
-        focusedBackgroundView.isHidden = true
-        blurView.contentView.addSubview(focusedBackgroundView)
-        focusedBackgroundView.translatesAutoresizingMaskIntoConstraints = false
-
-        imageView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 40, weight: .semibold)
-        imageView.contentMode = .scaleAspectFit
-        blurView.contentView.addSubview(imageView)
-        imageView.translatesAutoresizingMaskIntoConstraints = false
-
-        titleLabel.font = .systemFont(ofSize: 30, weight: .semibold)
-        titleLabel.textAlignment = .center
-        titleLabel.numberOfLines = 2
-        blurView.contentView.addSubview(titleLabel)
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        valueLabel.font = .systemFont(ofSize: 24, weight: .medium)
-        valueLabel.textAlignment = .center
-        valueLabel.numberOfLines = 1
-        blurView.contentView.addSubview(valueLabel)
-        valueLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        NSLayoutConstraint.activate([
-            blurView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            blurView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            blurView.topAnchor.constraint(equalTo: contentView.topAnchor),
-            blurView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-
-            focusedBackgroundView.leadingAnchor.constraint(equalTo: blurView.contentView.leadingAnchor),
-            focusedBackgroundView.trailingAnchor.constraint(equalTo: blurView.contentView.trailingAnchor),
-            focusedBackgroundView.topAnchor.constraint(equalTo: blurView.contentView.topAnchor),
-            focusedBackgroundView.bottomAnchor.constraint(equalTo: blurView.contentView.bottomAnchor),
-
-            imageView.centerXAnchor.constraint(equalTo: blurView.contentView.centerXAnchor),
-            imageView.topAnchor.constraint(equalTo: blurView.contentView.topAnchor, constant: 34),
-            imageView.widthAnchor.constraint(equalToConstant: 54),
-            imageView.heightAnchor.constraint(equalToConstant: 54),
-
-            titleLabel.leadingAnchor.constraint(equalTo: blurView.contentView.leadingAnchor, constant: 18),
-            titleLabel.trailingAnchor.constraint(equalTo: blurView.contentView.trailingAnchor, constant: -18),
-            titleLabel.topAnchor.constraint(equalTo: imageView.bottomAnchor, constant: 18),
-
-            valueLabel.leadingAnchor.constraint(equalTo: blurView.contentView.leadingAnchor, constant: 18),
-            valueLabel.trailingAnchor.constraint(equalTo: blurView.contentView.trailingAnchor, constant: -18),
-            valueLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 10),
-            valueLabel.bottomAnchor.constraint(lessThanOrEqualTo: blurView.contentView.bottomAnchor, constant: -24),
-        ])
-    }
-
-    func update(viewModel: ViewModel) {
-        self.viewModel = viewModel
-        titleLabel.text = viewModel.title
-        valueLabel.text = viewModel.valueText
-        updateAppearance()
-    }
-
-    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
-        super.didUpdateFocus(in: context, with: coordinator)
-        updateAppearance()
-    }
-
-    private func updateAppearance() {
-        guard let viewModel else { return }
-        let iconName = viewModel.isOn ? viewModel.selectedImageName : viewModel.imageName
-        imageView.image = UIImage(systemName: iconName)
-        focusedBackgroundView.isHidden = !isFocused
-        imageView.tintColor = .white
-        titleLabel.textColor = .white
-        valueLabel.textColor = UIColor.white.withAlphaComponent(0.8)
+        .multilineTextAlignment(.center)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 18)
+        .padding(.top, 34)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            if #available(tvOS 26.0, *) {
+                Color.clear.glassEffect(.clear, in: shape)
+            } else {
+                shape.fill(.ultraThinMaterial).environment(\.colorScheme, .dark)
+            }
+        }
+        .overlay(shape.fill(.white.opacity(focused ? 0.18 : 0)))
     }
 }
 
 final class VideoPlayerActionInfoViewController: UIViewController {
-    private enum Layout {
-        static let cardWidth: CGFloat = 260
-        static let cardHeight: CGFloat = 210
-        static let sectionInsets = NSDirectionalEdgeInsets(top: 28, leading: 32, bottom: 28, trailing: 32)
-        static let interGroupSpacing: CGFloat = 24
-        static let preferredHeight: CGFloat = 280
-    }
-
     enum ActionKind: Hashable {
         case follow
         case like
@@ -158,7 +97,7 @@ final class VideoPlayerActionInfoViewController: UIViewController {
         }
     }
 
-    private struct Entry: Hashable {
+    fileprivate struct Entry: Hashable {
         let kind: ActionKind
         var isOn: Bool
         var valueText: String
@@ -167,35 +106,13 @@ final class VideoPlayerActionInfoViewController: UIViewController {
 
     private let aid: Int
     private let ownerMid: Int
-    private var entries: [Entry]
+    private let state: ActionPanelState
+    private var entries: [Entry] {
+        get { state.entries }
+        set { state.entries = newValue }
+    }
     private var inFlightKinds = Set<ActionKind>()
     private var locallyMutatedKinds = Set<ActionKind>()
-
-    private lazy var collectionView: UICollectionView = {
-        let layout = UICollectionViewCompositionalLayout { _, _ in
-            let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0),
-                                                  heightDimension: .fractionalHeight(1.0))
-            let item = NSCollectionLayoutItem(layoutSize: itemSize)
-            let groupSize = NSCollectionLayoutSize(widthDimension: .absolute(Layout.cardWidth),
-                                                   heightDimension: .absolute(Layout.cardHeight))
-            let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, subitems: [item])
-            let section = NSCollectionLayoutSection(group: group)
-            section.contentInsets = Layout.sectionInsets
-            section.interGroupSpacing = Layout.interGroupSpacing
-            section.orthogonalScrollingBehavior = .continuousGroupLeadingBoundary
-            return section
-        }
-
-        let collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
-        collectionView.backgroundColor = .clear
-        collectionView.delegate = self
-        collectionView.dataSource = self
-        collectionView.remembersLastFocusedIndexPath = true
-        collectionView.alwaysBounceVertical = false
-        collectionView.register(VideoPlayerInfoActionCell.self,
-                                forCellWithReuseIdentifier: String(describing: VideoPlayerInfoActionCell.self))
-        return collectionView
-    }()
 
     init(detail: VideoDetail?) {
         aid = detail?.View.aid ?? 0
@@ -203,13 +120,14 @@ final class VideoPlayerActionInfoViewController: UIViewController {
         let followerText = "\((detail?.Card.follower ?? 0).numberString())粉丝"
         let likeCount = detail?.View.stat.like ?? 0
         let favoriteCount = detail?.View.stat.favorite ?? 0
-        entries = [
+        state = ActionPanelState(entries: [
             Entry(kind: .follow, isOn: detail?.Card.following ?? false, valueText: followerText, countValue: nil),
             Entry(kind: .like, isOn: false, valueText: likeCount.numberString(), countValue: likeCount),
             Entry(kind: .favorite, isOn: false, valueText: favoriteCount.numberString(), countValue: favoriteCount),
-        ]
+        ])
         super.init(nibName: nil, bundle: nil)
         title = "互动"
+        preferredContentSize = CGSize(width: 0, height: 280)
         loadRemoteStatesIfNeeded()
     }
 
@@ -220,16 +138,20 @@ final class VideoPlayerActionInfoViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        preferredContentSize = CGSize(width: 0, height: Layout.preferredHeight)
         view.backgroundColor = .clear
-        view.addSubview(collectionView)
-        collectionView.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            collectionView.topAnchor.constraint(equalTo: view.topAnchor),
-            collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
+        let host = UIHostingController(rootView: ActionPanel(state: state) { [weak self] kind in
+            switch kind {
+            case .follow: self?.handleFollow()
+            case .like: self?.handleLike()
+            case .favorite: self?.handleFavorite()
+            }
+        })
+        host.safeAreaRegions = []
+        addChild(host)
+        view.addSubview(host.view)
+        host.view.makeConstraintsToBindToSuperview()
+        host.view.backgroundColor = .clear
+        host.didMove(toParent: self)
     }
 
     private func loadRemoteStatesIfNeeded() {
@@ -258,9 +180,6 @@ final class VideoPlayerActionInfoViewController: UIViewController {
     private func updateState(for kind: ActionKind, isOn: Bool) {
         guard let index = entries.firstIndex(where: { $0.kind == kind }) else { return }
         entries[index].isOn = isOn
-        if isViewLoaded {
-            collectionView.reloadData()
-        }
     }
 
     private func updateCount(for kind: ActionKind, delta: Int) {
@@ -273,12 +192,20 @@ final class VideoPlayerActionInfoViewController: UIViewController {
 
     private func handleFollow() {
         guard ownerMid > 0,
+              !inFlightKinds.contains(.follow),
               let index = entries.firstIndex(where: { $0.kind == .follow })
         else { return }
 
-        entries[index].isOn.toggle()
-        collectionView.reloadData()
-        WebRequest.follow(mid: ownerMid, follow: entries[index].isOn)
+        let followed = !entries[index].isOn
+        inFlightKinds.insert(.follow)
+        WebRequest.follow(mid: ownerMid, follow: followed) { [weak self] result in
+            guard let self else { return }
+            self.inFlightKinds.remove(.follow)
+            switch result {
+            case .success: self.updateState(for: .follow, isOn: followed)
+            case let .failure(error): self.state.errorMessage = error.localizedDescription
+            }
+        }
     }
 
     private func handleLike() {
@@ -292,7 +219,6 @@ final class VideoPlayerActionInfoViewController: UIViewController {
         let previous = entries[index]
         entries[index].isOn.toggle()
         updateCount(for: .like, delta: entries[index].isOn ? 1 : -1)
-        collectionView.reloadData()
 
         let nextState = entries[index].isOn
         Task { [weak self] in
@@ -303,7 +229,6 @@ final class VideoPlayerActionInfoViewController: UIViewController {
                 guard !success else { return }
                 if let rollbackIndex = self.entries.firstIndex(where: { $0.kind == .like }) {
                     self.entries[rollbackIndex] = previous
-                    self.collectionView.reloadData()
                 }
             }
         }
@@ -315,10 +240,10 @@ final class VideoPlayerActionInfoViewController: UIViewController {
 
         Task { [weak self] in
             guard let self else { return }
-            guard let favList = try? await WebRequest.requestFavVideosList() else {
-                _ = await MainActor.run {
-                    self.inFlightKinds.remove(.favorite)
-                }
+            let favList: [FavListData]
+            do { favList = try await WebRequest.requestFavVideosList() } catch {
+                self.inFlightKinds.remove(.favorite)
+                self.state.errorMessage = error.localizedDescription
                 return
             }
 
@@ -326,12 +251,17 @@ final class VideoPlayerActionInfoViewController: UIViewController {
                 if let index = self.entries.firstIndex(where: { $0.kind == .favorite }),
                    self.entries[index].isOn
                 {
-                    self.locallyMutatedKinds.insert(.favorite)
-                    self.entries[index].isOn = false
-                    self.updateCount(for: .favorite, delta: -1)
-                    self.collectionView.reloadData()
-                    self.inFlightKinds.remove(.favorite)
-                    WebRequest.removeFavorite(aid: self.aid, mid: favList.map(\.id))
+                    WebRequest.removeFavorite(aid: self.aid, mid: favList.map(\.id)) { [weak self] result in
+                        guard let self else { return }
+                        self.inFlightKinds.remove(.favorite)
+                        switch result {
+                        case .success:
+                            self.locallyMutatedKinds.insert(.favorite)
+                            self.updateState(for: .favorite, isOn: false)
+                            self.updateCount(for: .favorite, delta: -1)
+                        case let .failure(error): self.state.errorMessage = error.localizedDescription
+                        }
+                    }
                     return
                 }
 
@@ -346,25 +276,27 @@ final class VideoPlayerActionInfoViewController: UIViewController {
             return
         }
 
-        let alert = UIAlertController(title: "收藏", message: nil, preferredStyle: .actionSheet)
-        for fav in favList {
-            alert.addAction(UIAlertAction(title: fav.title, style: .default) { [weak self] _ in
+        let aid = aid
+        let state = ActionSelectionState(title: "收藏", options: favList.map { $0.title })
+        let picker = ActionSelectionViewController(state: state, onSelect: { [weak self] selected in
+            guard let self else { return }
+            guard self.aid == aid, favList.indices.contains(selected) else { return }
+            WebRequest.requestFavorite(aid: aid, mid: favList[selected].id) { [weak self] result in
                 guard let self else { return }
-                if let index = self.entries.firstIndex(where: { $0.kind == .favorite }) {
-                    self.locallyMutatedKinds.insert(.favorite)
-                    self.entries[index].isOn = true
-                    self.updateCount(for: .favorite, delta: 1)
-                    self.collectionView.reloadData()
-                }
                 self.inFlightKinds.remove(.favorite)
-                WebRequest.requestFavorite(aid: self.aid, mid: fav.id)
-            })
-        }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
+                switch result {
+                case .success:
+                    self.locallyMutatedKinds.insert(.favorite)
+                    self.updateState(for: .favorite, isOn: true)
+                    self.updateCount(for: .favorite, delta: 1)
+                case let .failure(error): self.state.errorMessage = error.localizedDescription
+                }
+            }
+        }, onCancel: { [weak self] in
             self?.inFlightKinds.remove(.favorite)
         })
 
-        presenter.present(alert, animated: true)
+        presenter.present(picker, animated: true)
     }
 
     private func activePresenterForFavoritePicker() -> UIViewController? {
@@ -380,36 +312,45 @@ final class VideoPlayerActionInfoViewController: UIViewController {
     }
 }
 
-extension VideoPlayerActionInfoViewController: UICollectionViewDataSource, UICollectionViewDelegate {
-    func numberOfSections(in collectionView: UICollectionView) -> Int {
-        1
-    }
+@MainActor private final class ActionPanelState: ObservableObject {
+    @Published var errorMessage: String?
+    @Published var entries: [VideoPlayerActionInfoViewController.Entry]
+    init(entries: [VideoPlayerActionInfoViewController.Entry]) { self.entries = entries }
+}
 
-    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-        entries.count
-    }
+private struct ActionPanel: View {
+    @ObservedObject var state: ActionPanelState
+    let onAction: (VideoPlayerActionInfoViewController.ActionKind) -> Void
 
-    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        let entry = entries[indexPath.item]
-        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: String(describing: VideoPlayerInfoActionCell.self),
-                                                      for: indexPath) as! VideoPlayerInfoActionCell
-        cell.update(viewModel: .init(title: entry.kind.title,
-                                     valueText: entry.valueText,
-                                     imageName: entry.kind.imageName,
-                                     selectedImageName: entry.kind.selectedImageName,
-                                     isOn: entry.isOn))
-        return cell
-    }
-
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        let entry = entries[indexPath.item]
-        switch entry.kind {
-        case .follow:
-            handleFollow()
-        case .like:
-            handleLike()
-        case .favorite:
-            handleFavorite()
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 24) {
+                ForEach(state.entries, id: \.kind) { entry in
+                    Button { onAction(entry.kind) } label: { Text(entry.kind.title) }
+                        .buttonStyle(ActionCardStyle(model: .init(title: entry.kind.title, valueText: entry.valueText,
+                                                                imageName: entry.kind.imageName, selectedImageName: entry.kind.selectedImageName,
+                                                                isOn: entry.isOn)))
+                        .accessibilityIdentifier("player.action.\(entry.kind.imageName)")
+                        .accessibilityValue(entry.isOn ? "已选中" : "未选中")
+                }
+            }
+            .padding(.horizontal, 32)
+            .padding(.vertical, 28)
         }
+        .alert("操作失败", isPresented: Binding(get: { state.errorMessage != nil }, set: { if !$0 { state.errorMessage = nil } })) {
+            Button("好", role: .cancel) { state.errorMessage = nil }
+        } message: { Text(state.errorMessage ?? "") }
+    }
+}
+
+private struct ActionCardStyle: ButtonStyle {
+    let model: ActionCardModel
+    @Environment(\.isFocused) private var focused
+    func makeBody(configuration: Configuration) -> some View {
+        VideoPlayerActionCard(model: model, focused: focused)
+            .frame(width: 260, height: 210)
+            .scaleEffect(focused ? prominentFocusScale : 1)
+            .shadow(color: .black.opacity(focused ? 0.2 : 0), radius: 9, y: 4)
+            .animation(.easeOut(duration: 0.18), value: focused)
     }
 }

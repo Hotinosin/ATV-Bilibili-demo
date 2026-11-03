@@ -19,6 +19,9 @@ abort 'FAIL: shared settings must not use unsafe isolation exemptions' if settin
 swift = <<~SWIFT
   import Foundation
   import Synchronization
+  extension Notification.Name {
+      static let danmuMaskChanged = Notification.Name("fixture.danmuMaskChanged")
+  }
   let testSuite = "atv-swift6-settings-" + UUID().uuidString
   #{wrappers}
   #{speed}

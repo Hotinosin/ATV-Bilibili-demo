@@ -4,7 +4,7 @@ root = File.expand_path('..', __dir__)
 bridge = File.read("#{root}/BilibiliLive/Extensions/MainActor+Safe.swift")
 delay = File.read("#{root}/BilibiliLive/Utils/Utils.swift")[/public func BLAfter\(.*?\n}/m]
 abort 'FAIL: delayed UI callback missing' unless delay
-protocol_source = File.read("#{root}/BilibiliLive/BLTabBarViewController.swift")[/@MainActor\nprotocol BLTabBarContentVCProtocol \{.*?\n}/m]
+protocol_source = File.read("#{root}/BilibiliLive/Component/BLTabBarContentVCProtocol.swift")[/@MainActor\nprotocol BLTabBarContentVCProtocol \{.*?\n}/m]
 abort 'FAIL: UI refresh protocol isolation missing' unless protocol_source
 swift = <<~SWIFT
   import Foundation

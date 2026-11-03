@@ -60,7 +60,10 @@ class SettingsViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         setupData()
-        let host = UIHostingController(rootView: SettingsScreen(sections: sections))
+        let host = UIHostingController(rootView: SettingsScreen(sections: sections) { [weak self] in
+            guard let self, self.view.window != nil, self.presentedViewController == nil else { return }
+            NotificationCenter.default.post(name: EVENT_COLLECTION_TO_SHOW_MENU, object: nil)
+        })
         host.safeAreaRegions = []
         addChild(host)
         view.addSubview(host.view)
@@ -80,25 +83,6 @@ class SettingsViewController: UIViewController {
                 Toggle(title: "热门个性化推荐", setting: Settings.requestHotWithoutCookie, onChange: Settings.requestHotWithoutCookie.toggle())
             }
 
-            SectionModel(title: "音视频") {
-                Actions(title: "最高画质", message: "4k以上需要大会员",
-                        current: Settings.mediaQuality.desp,
-                        options: MediaQualityEnum.allCases,
-                        optionString: MediaQualityEnum.allCases.map({ $0.desp })) {
-                    Settings.mediaQuality = $0
-                }
-                Actions(title: "默认播放速度", message: "默认设置为1.0",
-                        current: Settings.mediaPlayerSpeed.name,
-                        options: PlaySpeed.blDefaults,
-                        optionString: PlaySpeed.blDefaults.map({ $0.name })) {
-                    Settings.mediaPlayerSpeed = $0
-                }
-                Toggle(title: "Avc优先(卡顿尝试开启)", setting: Settings.preferAvc, onChange: Settings.preferAvc.toggle())
-                Toggle(title: "无损音频和杜比全景声", setting: Settings.losslessAudio, onChange: Settings.losslessAudio.toggle())
-                Toggle(title: "匹配视频内容", setting: Settings.contentMatch, onChange: Settings.contentMatch.toggle())
-                Toggle(title: "仅在HDR视频匹配视频内容", setting: Settings.contentMatchOnlyInHDR, onChange: Settings.contentMatchOnlyInHDR.toggle())
-            }
-
             SectionModel(title: "界面") {
                 Actions(title: "视频每行显示个数", message: "重启app生效",
                         current: Settings.displayStyle.desp,
@@ -113,7 +97,7 @@ class SettingsViewController: UIViewController {
                        setting: Settings.direatlyEnterVideo,
                        onChange: Settings.direatlyEnterVideo.toggle())
 
-                Actions(title: "视频详情相关推荐加载模式", message: "4k以上需要大会员",
+                Actions(title: "视频详情相关推荐加载模式", message: nil,
                         current: Settings.showRelatedVideoInCurrentVC ? "页面刷新" : "新页面中打开",
                         options: [true, false],
                         optionString: ["页面刷新", "新页面中打开"]) {
@@ -130,26 +114,14 @@ class SettingsViewController: UIViewController {
                     Settings.featuredDurationLimit = $0
                 }
             }
-            SectionModel(title: "进度控制") {
-                Toggle(title: "从上次退出的位置继续播放", setting: Settings.continuePlay, onChange: Settings.continuePlay.toggle())
-                Toggle(title: "自动跳过片头片尾", setting: Settings.autoSkip, onChange: Settings.autoSkip.toggle())
-                Toggle(title: "合集续播", setting: Settings.continouslyPlay, onChange: Settings.continouslyPlay.toggle())
-                Actions(title: "空降助手广告屏蔽", message: "",
-                        current: Settings.enableSponsorBlock.title,
-                        options: SponsorBlockType.allCases,
-                        optionString: SponsorBlockType.allCases.map({ $0.title })) {
-                    Settings.enableSponsorBlock = $0
-                }
-            }
-
             SectionModel(title: "弹幕") {
                 Toggle(title: "用户自定义弹幕屏蔽", setting: Settings.enableDanmuFilter, onChange: Settings.enableDanmuFilter.toggle()) {
                     enable in
                     if enable {
                         Task {
                             let toast = await VideoDanmuFilter.shared.update()
-                            let alert = UIAlertController(title: "同步结果", message: toast, preferredStyle: .alert)
-                            alert.addAction(.init(title: "Ok", style: .cancel))
+                            let alert = UIAlertController(title: String(localized: "同步结果"), message: toast, preferredStyle: .alert)
+                            alert.addAction(.init(title: String(localized: "确定"), style: .cancel))
                             self.present(alert, animated: true)
                         }
                     }
@@ -223,45 +195,39 @@ extension SettingsViewController {
                     optionString: [String],
                     onSelect: ((T) -> Void)? = nil) -> CellModel {
         return CellModel(title: title, desp: current()) { [weak self] update in
-            let alert = UIAlertController(title: title, message: message, preferredStyle: .actionSheet)
-
-            for (idx, string) in optionString.enumerated() {
-                let action = UIAlertAction(title: string, style: .default) { _ in
-                    onSelect?(options[idx])
-                    update()
-                }
-                alert.addAction(action)
+            guard let self else { return }
+            let close: () -> Void = { [weak self] in
+                self?.dismiss(animated: true, completion: update)
             }
-            let cancelAction = UIAlertAction(title: nil, style: .cancel)
-            alert.addAction(cancelAction)
-            self?.present(alert, animated: true)
+            let screen = SettingsSelectionScreen(title: title, message: message,
+                                                 state: SettingsSelectionState(options: optionString, current: current()),
+                                                 onSelect: { index in
+                guard options.indices.contains(index) else { return }
+                onSelect?(options[index])
+                close()
+            }, onCancel: { close() })
+            self.present(UIHostingController(rootView: screen), animated: true)
         }
     }
 
     func TextField(title: String,
                    message: String?,
-                   current: String,
+                   current: @autoclosure @escaping () -> String,
                    placeholder: String?,
                    isSecureTextEntry: Bool = false,
                    onSubmit: ((String?) -> Void)? = nil) -> CellModel {
-        return CellModel(title: title, desp: current) { [weak self] update in
-            let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-            alert.addTextField { textField in
-                textField.text = current
-                textField.keyboardType = .URL
-                textField.placeholder = placeholder
-                textField.isSecureTextEntry = isSecureTextEntry
+        return CellModel(title: title, desp: current()) { [weak self] update in
+            guard let self else { return }
+            let close: () -> Void = { [weak self] in
+                self?.dismiss(animated: true, completion: update)
             }
-
-            let action = UIAlertAction(title: "确定", style: .default) { _ in
-                onSubmit?(alert.textFields![0].text)
-                update()
-            }
-            alert.addAction(action)
-
-            let cancelAction = UIAlertAction(title: nil, style: .cancel)
-            alert.addAction(cancelAction)
-            self?.present(alert, animated: true)
+            let screen = SettingsInputScreen(title: title, message: message, current: current(),
+                                             placeholder: placeholder, isSecure: isSecureTextEntry,
+                                             onSubmit: { value in
+                onSubmit?(value)
+                close()
+            }, onCancel: { close() })
+            self.present(UIHostingController(rootView: screen), animated: true)
         }
     }
 }
@@ -272,8 +238,116 @@ extension SettingsViewController {
     }
 }
 
+private struct SettingsSelectionState {
+    let options: [String]
+    let selectedIndex: Int?
+
+    init(options: [String], current: String) {
+        self.options = options
+        selectedIndex = options.firstIndex(of: current)
+    }
+}
+
+private struct SettingsInputDraft {
+    var text: String
+    init(current: String) { text = current }
+}
+
+private struct SettingsSelectionScreen: View {
+    let title: String
+    let message: String?
+    let state: SettingsSelectionState
+    let onSelect: (Int) -> Void
+    let onCancel: () -> Void
+    @FocusState private var focusedIndex: Int?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            Text(LocalizedStringKey(title)).font(.title2)
+            if let message, !message.isEmpty { Text(LocalizedStringKey(message)).foregroundStyle(.secondary) }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 16) {
+                        ForEach(state.options.indices, id: \.self) { index in
+                            Button { onSelect(index) } label: {
+                                HStack {
+                                    Text(LocalizedStringKey(state.options[index]))
+                                    Spacer()
+                                    if state.selectedIndex == index { Image(systemName: "checkmark") }
+                                }
+                            }
+                            .buttonStyle(SettingsRowButtonStyle())
+                            .accessibilityIdentifier("settings.option.\(index)")
+                            .accessibilityLabel(state.options[index])
+                            .focused($focusedIndex, equals: index)
+                            .id(index)
+                        }
+                    }.padding(24)
+                }
+                .onAppear {
+                    let index = state.selectedIndex ?? state.options.indices.first
+                    if let index { proxy.scrollTo(index, anchor: .center) }
+                    focusedIndex = index
+                }
+                .scrollViewportFade()
+            }
+            Button("取消", action: onCancel).buttonStyle(SettingsRowButtonStyle())
+                .accessibilityIdentifier("settings.cancel")
+        }
+        .padding(60)
+        .frame(maxWidth: 1100, maxHeight: .infinity)
+        .accessibilityIdentifier("settings.selection")
+        .onExitCommand(perform: onCancel)
+    }
+}
+
+private struct SettingsInputScreen: View {
+    let title: String
+    let message: String?
+    let placeholder: String?
+    let isSecure: Bool
+    let onSubmit: (String) -> Void
+    let onCancel: () -> Void
+    @State private var draft: SettingsInputDraft
+
+    init(title: String, message: String?, current: String, placeholder: String?, isSecure: Bool,
+         onSubmit: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
+        self.title = title
+        self.message = message
+        self.placeholder = placeholder
+        self.isSecure = isSecure
+        self.onSubmit = onSubmit
+        self.onCancel = onCancel
+        _draft = State(initialValue: SettingsInputDraft(current: current))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            Text(LocalizedStringKey(title)).font(.title2)
+            if let message, !message.isEmpty { Text(LocalizedStringKey(message)).foregroundStyle(.secondary) }
+            Group {
+                if isSecure { SecureField(placeholder ?? "", text: $draft.text) }
+                else { SwiftUI.TextField(placeholder ?? "", text: $draft.text) }
+            }
+            .keyboardType(.URL)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .accessibilityIdentifier("settings.input")
+            .onSubmit { onSubmit(draft.text) }
+            Button("确定") { onSubmit(draft.text) }.buttonStyle(SettingsRowButtonStyle())
+                .accessibilityIdentifier("settings.confirm")
+            Button("取消", action: onCancel).buttonStyle(SettingsRowButtonStyle())
+                .accessibilityIdentifier("settings.cancel")
+        }
+        .padding(60)
+        .frame(maxWidth: 1100, maxHeight: .infinity)
+        .onExitCommand(perform: onCancel)
+    }
+}
+
 private struct SettingsScreen: View {
     let sections: [SettingsViewController.SectionModel]
+    let onMenu: () -> Void
 
     var body: some View {
         GeometryReader { geometry in
@@ -288,12 +362,12 @@ private struct SettingsScreen: View {
                         .scaledToFit()
                         .frame(width: min(560, geometry.size.width * 0.4), height: 336)
                         .clipShape(RoundedRectangle(cornerRadius: 48))
-                        .frame(width: geometry.size.width * 0.5, height: geometry.size.height - 118)
+                        .frame(width: geometry.size.width * 0.5, height: max(0, geometry.size.height - 118))
                         .offset(y: -(30 + 64 + 24) / 2)
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 16) {
                             ForEach(sections, id: \.title) { section in
-                                Text(section.title)
+                                Text(LocalizedStringKey(section.title))
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
                                     .padding(.horizontal, 20)
@@ -306,11 +380,18 @@ private struct SettingsScreen: View {
                         .padding(.horizontal, 24)
                         .padding(.vertical, 24)
                     }
-                    .clipped()
+                    .scrollViewportFade()
                 }
                 .padding(.trailing, 70)
             }
             .padding(.top, 30)
+        }
+        .onMoveCommand { direction in
+            if direction == .left { onMenu() }
+        }
+        .onExitCommand(perform: onMenu)
+        .onReceive(NotificationCenter.default.publisher(for: EVENT_COLLECTION_TO_TOP)) { _ in
+            onMenu()
         }
     }
 }
@@ -318,12 +399,13 @@ private struct SettingsScreen: View {
 private struct SettingsRow: View {
     let model: SettingsViewController.CellModel
     @State private var revision = 0
+    @FocusState private var focused: Bool
 
     var body: some View {
         let _ = revision
         Group {
             if model.isToggle {
-                Toggle(model.title, isOn: Binding(
+                Toggle(LocalizedStringKey(model.title), isOn: Binding(
                     get: { model.desp() == "开" },
                     set: { value in
                         guard value != (model.desp() == "开") else { return }
@@ -334,9 +416,9 @@ private struct SettingsRow: View {
             } else {
                 Button(action: activate) {
                     HStack {
-                        Text(model.title)
+                        Text(LocalizedStringKey(model.title))
                         Spacer(minLength: 10)
-                        Text(model.desp())
+                        Text(LocalizedStringKey(model.desp()))
                             .font(.body)
                             .foregroundStyle(.secondary)
                         Image(systemName: "chevron.right")
@@ -347,10 +429,16 @@ private struct SettingsRow: View {
             }
         }
         .font(.subheadline)
+        .focused($focused)
+        .onAppear { revision &+= 1 }
     }
 
     private func activate() {
-        model.action? { revision &+= 1 }
+        if !model.isToggle { focused = false }
+        model.action? {
+            revision &+= 1
+            focused = true
+        }
     }
 }
 
@@ -396,11 +484,11 @@ extension FeedDisplayStyle {
     var desp: String {
         switch self {
         case .big:
-            return "\(bigItmeCount)个"
+            return String(localized: "\(bigItmeCount)个")
         case .large:
-            return "\(largeItmeCount)个"
+            return String(localized: "\(largeItmeCount)个")
         case .normal:
-            return "\(normalItmeCount)个"
+            return String(localized: "\(normalItmeCount)个")
         case .sideBar:
             return "-"
         }

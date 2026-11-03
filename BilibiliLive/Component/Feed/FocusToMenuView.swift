@@ -12,7 +12,7 @@ class FocusToMenuView: UIButton {
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
         super.didUpdateFocus(in: context, with: coordinator)
         
-        if isFocused {
+        if isFocused, context.focusHeading.contains(.left) {
             NotificationCenter.default.post(name: EVENT_COLLECTION_TO_SHOW_MENU, object: nil)
         }
     }

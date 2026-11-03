@@ -35,6 +35,20 @@ and regenerated codecs pass the same binary/JSON/text checks on tvOS Simulator,
 including an independently encoded field-22/24 fixture and unknown-field retention.
 The test supports ATV_DM_SOURCE and ATV_DM_VIEW_SOURCE for baseline source inputs.
 Debug simulator build passes in `/tmp/atv-protobuf-regenerated-build.log`.
-These checks are not exhaustive equality for every message/field or live payloads.
-Real API response comparison, broader danmaku integration checks and unsigned IPA
-build/verification remain pending. No playback was started for this validation.
+Actual anonymous API responses for cid 42379185820 were compared using both codecs:
+web/view (309 bytes) and list/seg.so segment 1 (935 elements). Canonical sorted JSON
+and re-encoded binary SHA256 digests match for both responses, and binary round
+trips preserve decoded values. Reproduce with temporary binary response paths:
+
+```sh
+ATV_PB_FIXTURES=/tmp/atv-dm-view.bin:/tmp/atv-dm-segment.bin ruby scripts/check-swift6-protobuf.rb --simulator
+```
+
+Run the same command with ATV_DM_SOURCE and ATV_DM_VIEW_SOURCE pointing to baseline
+codecs for comparison. Network payloads stay outside the repository. This is
+sample-based compatibility evidence, not exhaustive equality of every possible
+field combination. Existing danmaku cache/seek, drawing cancellation and performance
+regressions pass. No playback was started for this validation. Physical playback,
+phone casting and login acceptance are deferred to the user.
+Final Release archive and unsigned IPA succeed via `fastlane build_unsign_ipa`;
+output is `build/ipa/BilibiliAtv.ipa`, log `/tmp/atv-final-ipa.log`.

@@ -10,6 +10,33 @@ import Foundation
 import SwiftUI
 import Synchronization
 
+enum AudioPreference: String, Codable, CaseIterable, Sendable {
+    case hiRes
+    case dolby
+
+    var title: String { self == .hiRes ? "Hi-Res 无损" : "杜比全景声" }
+
+    static func toggle(_ preference: Self, in order: inout [Self]) {
+        if order.contains(preference) {
+            order.removeAll { $0 == preference }
+        } else {
+            order.append(preference)
+        }
+    }
+
+    static func rank(_ format: String, order: [Self]) -> Int {
+        let format = format.lowercased()
+        let preference: Self? = format.contains("flac") ? .hiRes :
+            (format.contains("ec-3") || format.contains("ac-3") || format.contains("dolby") ? .dolby : nil)
+        guard let preference else { return order.count }
+        return order.firstIndex(of: preference) ?? order.count + 1
+    }
+
+    static func migratedOrder(legacyEnabled: Bool) -> [Self] {
+        legacyEnabled ? [.dolby, .hiRes] : []
+    }
+}
+
 enum FeedDisplayStyle: Codable, CaseIterable, Sendable {
     case big
     case large
@@ -61,8 +88,17 @@ enum Settings {
         @UserDefault("Settings.losslessAudio", defaultValue: false)
         var losslessAudio: Bool
 
+        @UserDefaultCodable("Settings.audioPreferences", defaultValue: [AudioPreference]())
+        var audioPreferences: [AudioPreference]
+
         @UserDefault("Settings.preferAvc", defaultValue: false)
         var preferAvc: Bool
+
+        @UserDefaultCodable("Settings.videoCodecPreference", defaultValue: VideoCodecPreference.automatic)
+        var videoCodecPreference: VideoCodecPreference
+
+        @UserDefault("Settings.disableAV1", defaultValue: false)
+        var disableAV1: Bool
 
         @UserDefault("Settings.danmuMask", defaultValue: true)
         var danmuMask: Bool
@@ -180,9 +216,16 @@ enum Settings {
         set { storage.withLock { $0.danmuDuration = newValue } }
     }
 
-    static var losslessAudio: Bool {
-        get { storage.withLock { $0.losslessAudio } }
-        set { storage.withLock { $0.losslessAudio = newValue } }
+    static var audioPreferences: [AudioPreference] {
+        get {
+            storage.withLock {
+                guard UserDefaults.standard.object(forKey: "Settings.audioPreferences") != nil else {
+                    return AudioPreference.migratedOrder(legacyEnabled: $0.losslessAudio)
+                }
+                return $0.audioPreferences
+            }
+        }
+        set { storage.withLock { $0.audioPreferences = newValue } }
     }
 
     static var preferAvc: Bool {
@@ -190,9 +233,27 @@ enum Settings {
         set { storage.withLock { $0.preferAvc = newValue } }
     }
 
+    static var videoCodecPreference: VideoCodecPreference {
+        get { storage.withLock { $0.preferAvc ? .avc : $0.videoCodecPreference } }
+        set {
+            storage.withLock {
+                $0.preferAvc = false
+                $0.videoCodecPreference = newValue
+            }
+        }
+    }
+
+    static var disableAV1: Bool {
+        get { storage.withLock { $0.disableAV1 } }
+        set { storage.withLock { $0.disableAV1 = newValue } }
+    }
+
     static var danmuMask: Bool {
         get { storage.withLock { $0.danmuMask } }
-        set { storage.withLock { $0.danmuMask = newValue } }
+        set {
+            storage.withLock { $0.danmuMask = newValue }
+            NotificationCenter.default.post(name: .danmuMaskChanged, object: nil)
+        }
     }
 
     static var vnMask: Bool {
@@ -516,42 +577,103 @@ extension FeaturedDurationLimit {
 }
 
 enum MediaQualityEnum: Codable, CaseIterable, Sendable {
+    case highest
     case quality_1080p
     case quality_2160p
     case quality_hdr_dolby
+    case quality_360p, quality_480p, quality_720p, quality_720p60
+    case quality_1080p_standard, quality_1080p_plus
+    case quality_hdr, quality_8k
 }
 
 extension MediaQualityEnum {
     var desp: String {
         switch self {
+        case .highest:
+            return "最高可用画质"
         case .quality_1080p:
             return "1080p"
         case .quality_2160p:
             return "4K"
         case .quality_hdr_dolby:
             return "杜比视界"
+        case .quality_360p: return "360p"
+        case .quality_480p: return "480p"
+        case .quality_720p: return "720p"
+        case .quality_720p60: return "720p 60帧"
+        case .quality_1080p_standard: return "1080p"
+        case .quality_1080p_plus: return "1080p 高码率"
+        case .quality_hdr: return "HDR"
+        case .quality_8k: return "8K"
         }
     }
 
     var qn: Int {
         switch self {
+        case .highest:
+            return 127
         case .quality_1080p:
             return 116
         case .quality_2160p:
             return 120
         case .quality_hdr_dolby:
             return 126
+        case .quality_360p: return 16
+        case .quality_480p: return 32
+        case .quality_720p: return 64
+        case .quality_720p60: return 74
+        case .quality_1080p_standard: return 80
+        case .quality_1080p_plus: return 112
+        case .quality_hdr: return 125
+        case .quality_8k: return 127
         }
     }
 
     var fnval: Int {
         switch self {
+        case .highest:
+            return 3024
         case .quality_1080p:
             return 16
         case .quality_2160p:
             return 144
         case .quality_hdr_dolby:
             return 976
+        case .quality_360p, .quality_480p, .quality_720p, .quality_720p60,
+             .quality_1080p_standard, .quality_1080p_plus, .quality_hdr, .quality_8k:
+            return 3024
         }
+    }
+}
+
+enum VideoCodecPreference: String, Codable, CaseIterable, Sendable {
+    case automatic, hevc, avc, av1
+
+    var title: String {
+        switch self {
+        case .automatic: return "自动选择编码"
+        case .hevc: return "HEVC 优先"
+        case .avc: return "AVC 优先"
+        case .av1: return "AV1 优先"
+        }
+    }
+
+    func matches(_ codec: String) -> Bool {
+        let codec = codec.lowercased()
+        switch self {
+        case .automatic: return true
+        case .avc: return codec.hasPrefix("avc")
+        case .hevc: return ["hev", "hvc", "dvh", "dvhe"].contains { codec.hasPrefix($0) }
+        case .av1: return codec.hasPrefix("av01")
+        }
+    }
+
+    func select<Stream>(from streams: [Stream], codec: (Stream) -> String) -> [Stream] {
+        guard self != .automatic else { return streams }
+        for preference in [self, .avc, .av1] {
+            let matches = streams.filter { preference.matches(codec($0)) }
+            if !matches.isEmpty { return matches }
+        }
+        return []
     }
 }

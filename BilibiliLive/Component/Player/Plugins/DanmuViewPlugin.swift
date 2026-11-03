@@ -136,27 +136,31 @@ extension DanmuViewPlugin: CommonPlayerPlugin {
     }
 
     func addMenuItems(current: inout [UIMenuElement]) -> [UIMenuElement] {
-        let danmuImage = UIImage(systemName: "list.bullet.rectangle.fill")
-        let danmuImageDisable = UIImage(systemName: "list.bullet.rectangle")
-        let danmuAction = UIAction(title: "Show Danmu", image: danMuView.isHidden ? danmuImageDisable : danmuImage) {
-            action in
+        let visibility = UIAction(title: "显示弹幕", state: Defaults.shared.showDanmu ? .on : .off) { action in
             Defaults.shared.showDanmu.toggle()
-            action.image = Defaults.shared.showDanmu ? danmuImage : danmuImageDisable
+            action.state = Defaults.shared.showDanmu ? .on : .off
         }
-        let danmuDurationMenu = UIMenu(title: "弹幕展示时长", options: [.displayInline, .singleSelection], children: [4, 6, 8].map { dur in
-            UIAction(title: "\(dur) 秒", state: dur == Settings.danmuDuration ? .on : .off) { _ in Settings.danmuDuration = dur }
-        })
-        let danmuAILevelMenu = UIMenu(title: "弹幕屏蔽等级", options: [.displayInline, .singleSelection], children: [Int32](1...10).map { level in
-            UIAction(title: "\(level)", state: level == Settings.danmuAILevel ? .on : .off) { _ in Settings.danmuAILevel = level }
-        })
-        let danmuAreaMenu = UIMenu(title: "弹幕显示范围", options: [.singleSelection], children: DanmuArea.allCases.map { area in
+        let mask = UIAction(title: "弹幕防挡", state: Settings.danmuMask ? .on : .off) { action in
+            Settings.danmuMask.toggle()
+            action.state = Settings.danmuMask ? .on : .off
+        }
+        let area = UIMenu(title: "弹幕显示范围", options: [.singleSelection], children: DanmuArea.allCases.map { area in
             UIAction(title: area.title, state: area == Settings.danmuArea ? .on : .off) { [weak self] _ in
                 Settings.danmuArea = area
                 self?.danMuView.displayArea = area.percent
             }
         })
-        let danmuSettingMenu = UIMenu(title: "弹幕设置", image: UIImage(systemName: "keyboard.badge.ellipsis"), children: [danmuAreaMenu, danmuDurationMenu, danmuAILevelMenu])
-
-        return [danmuAction, danmuSettingMenu]
+        let duration = UIMenu(title: "弹幕展示时长", options: [.singleSelection], children: [4.0, 6.0, 8.0].map { value in
+            UIAction(title: "\(Int(value)) 秒", state: value == Settings.danmuDuration ? .on : .off) { _ in
+                Settings.danmuDuration = value
+            }
+        })
+        let filter = UIMenu(title: "弹幕屏蔽等级", options: [.singleSelection], children: (Int32(1)...10).map { value in
+            UIAction(title: "\(value)", state: value == Settings.danmuAILevel ? .on : .off) { _ in
+                Settings.danmuAILevel = value
+            }
+        })
+        return [UIMenu(title: "弹幕", image: UIImage(systemName: "text.alignleft"),
+                       identifier: UIMenu.Identifier("danmu"), children: [visibility, mask, area, duration, filter])]
     }
 }

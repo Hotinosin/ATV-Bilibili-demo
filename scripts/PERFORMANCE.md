@@ -249,7 +249,7 @@ plateau, rule out raw-buffer leaks, or measure a migration performance gain.
 On 2026-10-03, the user deferred physical-device App updates; continue automatic
 checks without installing on the Apple TV. Physical/mobile acceptance remains open.
 The artwork check now supports `--simulator --kingfisher` with
-`ATV_KINGFISHER_PRODUCTS` pointing to built simulator products. It links the actual
+`ATV_BUILD_PRODUCTS` pointing to built simulator products. It links the actual
 Kingfisher module/object and extracts the production PNG bridge and cancellation
 token. An isolated cache, with network retrieval disabled, passed 100 cache-hit
 PNG/AVMetadataItem round trips. The original native artwork check also passed.

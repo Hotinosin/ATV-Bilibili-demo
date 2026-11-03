@@ -41,6 +41,8 @@ final class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoader
     private var playlists = [String]()
     private let subtitles = Mutex<[String: String]>([:])
     private var videoInfo = [PlaybackInfo]()
+    private var primaryAudioInfo: VideoPlayURLInfo.DashInfo.DashMediaInfo?
+    private let warmSegments = Mutex<[String: Data]>([:])
     // Keep SIDX selection scoped to this playback session. A shared cache can
     // leak the CDN chosen for one player into another concurrent player (for
     // example, picture-in-picture) because preferredHost is not part of the
@@ -50,11 +52,17 @@ final class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoader
     private var audioRenditionIndex = 0
     private(set) var playInfo: VideoPlayURLInfo?
     private var hasSubtitle = false
-    private var hasPreferSubtitleAdded = false
     private var httpServer = HttpServer()
     private var aid = 0
     private(set) var httpPort = 0
     private(set) var isHDR = false
+    var videoFormatLabel: String? {
+        switch videoInfo.first?.info.id {
+        case 126: return "杜比视界"
+        case 125: return "HDR"
+        default: return nil
+        }
+    }
     /// 首选视频流的全部 CDN 候选，按 host 去重，供 CDNDiagnostics 实测
     private(set) var cdnCandidates = [String]()
     /// 首选视频流的声明带宽（bps），access log 的 indicatedBitrate 尚未就绪时作健康检测兜底
@@ -86,6 +94,7 @@ final class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoader
 
     private func reset() {
         playlists.removeAll()
+        primaryAudioInfo = nil
         audioRenditionIndex = 0
         hasAudioInMasterListAdded = false
         masterPlaylist = """
@@ -151,8 +160,9 @@ final class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoader
         if supplementCodesc.count > 0 {
             supplementCodesc = ",SUPPLEMENTAL-CODECS=\"\(supplementCodesc)\""
         }
+        let resolution = Self.validVideoResolution(width: info.width, height: info.height).map { ",RESOLUTION=\($0)" } ?? ""
         let content = """
-        #EXT-X-STREAM-INF:AUDIO="audio"\(subtitlePlaceHolder),CODECS="\(codecs)"\(supplementCodesc),RESOLUTION=\(info.width ?? 0)x\(info.height ?? 0),FRAME-RATE=\(framerate),BANDWIDTH=\(Self.peakBandwidth(forAverage: info.bandwidth)),AVERAGE-BANDWIDTH=\(info.bandwidth),VIDEO-RANGE=\(videoRange)
+        #EXT-X-STREAM-INF:AUDIO="audio"\(subtitlePlaceHolder),CODECS="\(codecs)"\(supplementCodesc)\(resolution),FRAME-RATE=\(framerate),BANDWIDTH=\(Self.peakBandwidth(forAverage: info.bandwidth)),AVERAGE-BANDWIDTH=\(info.bandwidth),VIDEO-RANGE=\(videoRange)
         \(URLs.customDashPrefix)\(videoInfo.count)?codec=\(info.codecs)&rate=\(info.frame_rate ?? framerate)&width=\(info.width ?? 0)&host=\(URL(string: url)?.host ?? "none")&range=\(info.id)
 
         """
@@ -188,6 +198,7 @@ final class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoader
         guard let moovIdxStr = inits.last,
               let moovIdx = Int(moovIdxStr),
               let moovOffset = inits.first,
+              let moovStart = Int(moovOffset), moovStart >= 0, moovIdx >= 0,
               let offsetStr = info.info.segment_base.index_range.components(separatedBy: "-").last,
               var offset = Int(offsetStr),
               let sidxResult = sidxResult
@@ -210,6 +221,8 @@ final class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoader
         // 首选 CDN 挂掉时 segment 会整体切到探测成功的备用 URL
         let segment = sidxResult.sidx
         let segmentURL = sidxResult.url
+        let initializationRange = "\(moovOffset)-\(moovStart + moovIdx)"
+        let cachedInitialization = cachedSegmentURL(url: segmentURL, range: initializationRange)
         segmentHost.withLock { $0 = URLComponents(string: segmentURL)?.host }
         var playList = """
         #EXTM3U
@@ -218,15 +231,15 @@ final class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoader
         #EXT-X-MEDIA-SEQUENCE:1
         #EXT-X-INDEPENDENT-SEGMENTS
         #EXT-X-PLAYLIST-TYPE:VOD
-        #EXT-X-MAP:URI="\(segmentURL)",BYTERANGE="\(moovIdx + 1)@\(moovOffset)"
+        \(cachedInitialization.map { "#EXT-X-MAP:URI=\"\($0)\"" } ?? "#EXT-X-MAP:URI=\"\(segmentURL)\",BYTERANGE=\"\(moovIdx + 1)@\(moovOffset)\"")
 
         """
-        offset += 1
+        offset += 1 + segment.firstOffset
         for segInfo in segment.segments {
+            let cachedURL = cachedSegmentURL(url: segmentURL, range: "\(offset)-\(offset + segInfo.size - 1)")
             let segStr = """
             #EXTINF:\(Double(segInfo.duration) / Double(segment.timescale)),
-            #EXT-X-BYTERANGE:\(segInfo.size)@\(offset)
-            \(segmentURL)
+            \(cachedURL == nil ? "#EXT-X-BYTERANGE:\(segInfo.size)@\(offset)\n\(segmentURL)" : cachedURL!)
 
             """
             playList.append(segStr)
@@ -241,14 +254,18 @@ final class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoader
     private func addAudioPlayBackInfo(info: VideoPlayURLInfo.DashInfo.DashMediaInfo, url: String, duration: Int) {
         guard !videoCodecBlackList.contains(info.codecs) else { return }
         let isFirst = !hasAudioInMasterListAdded
+        if isFirst { primaryAudioInfo = info }
         let defaultStr = isFirst ? "YES" : "NO"
 
         // 构建音轨名称
         let bitrateKbps = info.bandwidth / 1000
-        let name = "音轨 (\(bitrateKbps)kbps)"
+        let codec = info.codecs.lowercased()
+        let format = codec.contains("flac") ? "Hi-Res FLAC" :
+            (codec.contains("ec-3") ? "Dolby Audio" : (codec.hasPrefix("mp4a") ? "AAC" : info.codecs))
+        let name = "\(format) (\(bitrateKbps) kbps)"
 
         let content = """
-        #EXT-X-MEDIA:TYPE=AUDIO,DEFAULT=\(defaultStr),AUTOSELECT=YES,GROUP-ID="audio",LANGUAGE="zh",NAME="\(name)",URI="\(URLs.customDashPrefix)\(videoInfo.count)"
+        #EXT-X-MEDIA:TYPE=AUDIO,DEFAULT=\(defaultStr),AUTOSELECT=\(defaultStr),GROUP-ID="audio",LANGUAGE="zh",NAME="\(name)",URI="\(URLs.customDashPrefix)\(videoInfo.count)"
 
         """
 
@@ -294,18 +311,13 @@ final class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoader
 
     private func addSubtitleData(lang: String, name: String, duration: Int, url: String) {
         var lang = lang
-        var canBeDefault = !hasPreferSubtitleAdded
         if lang.hasPrefix("ai-") {
             lang = String(lang.dropFirst(3))
-            canBeDefault = false
         }
-        if canBeDefault {
-            hasPreferSubtitleAdded = true
-        }
-        let defaultStr = canBeDefault ? "YES" : "NO"
 
+        // Subtitle availability must not override the user's Off selection.
         let master = """
-        #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",LANGUAGE="\(lang)",NAME="\(name)",AUTOSELECT=\(defaultStr),DEFAULT=\(defaultStr),URI="\(URLs.customPrefix)\(playlists.count)"
+        #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",LANGUAGE="\(lang)",NAME="\(name)",AUTOSELECT=NO,DEFAULT=NO,URI="\(URLs.customPrefix)\(playlists.count)"
 
         """
         masterPlaylist.append(master)
@@ -332,25 +344,20 @@ final class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoader
         reset()
         hasSubtitle = subtitles.count > 0
         var videos = info.dash.video
-        if Settings.preferAvc {
-            let videosMap = Dictionary(grouping: videos, by: { $0.id })
-            for (key, values) in videosMap {
-                if values.contains(where: { !$0.isHevc }) {
-                    videos.removeAll(where: { $0.id == key && $0.isHevc })
-                }
-            }
-        }
+        if Settings.disableAV1 { videos.removeAll { $0.codecs.lowercased().hasPrefix("av01") } }
 
         // 先过滤黑名单编码（避免后续强制模式选择了被黑名单的流）
         videos = videos.filter { !videoCodecBlackList.contains($0.codecs) }
+        videos = Settings.videoCodecPreference.select(from: videos, codec: { $0.codecs })
 
         // 智能画质模式：
         // 1. 如果用户手动选择了具体的流（streamIndex 不为 nil），只使用该流
         // 2. 如果用户手动选择了画质（maxQuality 不为 nil），只保留该画质的流（强制模式）
-        // 3. 如果是默认模式，使用设置限制并保留多级画质作为后备（自适应模式）
+        // 3. 默认模式按记忆偏好固定选择一条流，不向 AVPlayer 提供降级流。
         if let streamIndex = streamIndex, info.dash.video.indices.contains(streamIndex) {
             // 用户选择了具体的流，直接使用该流
-            videos = [info.dash.video[streamIndex]]
+            let selected = info.dash.video[streamIndex]
+            videos = Settings.disableAV1 && selected.codecs.lowercased().hasPrefix("av01") ? videos : [selected]
         } else if let maxQuality = maxQuality {
             // 用户选择了画质，保留该画质的最高码率流
             // （手动切画质时一般会带 streamIndex，走上面精确选流；这里是无 streamIndex 的兜底）
@@ -361,26 +368,17 @@ final class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoader
                 videos = matchingStreams
             }
         } else {
-            // 默认模式：自适应模式
-            // 使用设置中的画质限制
             let qualityLimit = Settings.mediaQuality.qn
             videos = videos.filter { $0.id <= qualityLimit }
+            let selected = videos.max {
+                $0.id == $1.id ? $0.bandwidth < $1.bandwidth : $0.id < $1.id
+            }
+            videos = selected.map { [$0] } ?? []
+        }
 
-            // 保留最高画质 + 中等画质（1080P）+ 低画质（720P 及以下）作为后备
-            // 这样 AVPlayer 可以根据网络状况自动降级
-            let highestQuality = videos.map { $0.id }.max() ?? qualityLimit
-
-            // 保留最高画质的所有编码
-            let highQualityVideos = videos.filter { $0.id == highestQuality }
-
-            // 保留中等画质作为后备（1080P 及以下，但不包括最高画质）
-            let fallbackVideos = videos.filter { $0.id < highestQuality && $0.id >= 80 }
-
-            // 保留低画质作为紧急后备（720P 及以下）
-            let emergencyVideos = videos.filter { $0.id < 80 && $0.id >= 64 }
-
-            // 合并：最高画质 + 中等画质 + 低画质
-            videos = highQualityVideos + fallbackVideos + emergencyVideos
+        guard !videos.isEmpty else {
+            Logger.warn("[playback] no video stream matches the selected quality/codec")
+            return
         }
 
         // 按 bandwidth 降序排序（码率最高的优先，让 AVPlayer 优先选择）
@@ -397,33 +395,32 @@ final class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoader
             }
         }
 
-        if Settings.losslessAudio {
-            if let audios = info.dash.dolby?.audio {
-                // 只添加第一个杜比音频流的第一个 URL
-                if let firstAudio = audios.first,
-                   let firstUrl = BVideoUrlUtils.sortUrls(base: firstAudio.base_url, backup: firstAudio.backup_url).first
-                {
-                    addAudioPlayBackInfo(info: firstAudio, url: firstUrl, duration: info.dash.duration)
-                }
-            } else if let audio = info.dash.flac?.audio,
-                      let firstUrl = audio.playableURLs.first
-            {
-                // 只添加第一个 FLAC 音频 URL
-                addAudioPlayBackInfo(info: audio, url: firstUrl, duration: info.dash.duration)
-            }
+        let enhancedAudio = (info.dash.dolby?.audio ?? []) + [info.dash.flac?.audio].compactMap { $0 }
+        let normalAudio = (info.dash.audio ?? []).sorted { $0.bandwidth > $1.bandwidth }
+        let audioPreferences = Settings.audioPreferences
+        let audios = (normalAudio + enhancedAudio).enumerated().sorted {
+            let left = AudioPreference.rank($0.element.codecs, order: audioPreferences)
+            let right = AudioPreference.rank($1.element.codecs, order: audioPreferences)
+            return left == right ? $0.offset < $1.offset : left < right
+        }.map(\.element)
+        var audioIDs = Set<String>()
+        for audio in audios {
+            guard audioIDs.insert("\(audio.id):\(audio.codecs)").inserted,
+                  let url = audio.playableURLs.first else { continue }
+            addAudioPlayBackInfo(info: audio, url: url, duration: info.dash.duration)
         }
 
-        // 只添加第一个普通音频流的第一个 URL
-        if let firstAudio = info.dash.audio?.first,
-           let firstUrl = firstAudio.playableURLs.first
-        {
-            addAudioPlayBackInfo(info: firstAudio, url: firstUrl, duration: info.dash.duration)
-        }
-
-        if hasSubtitle {
+        if hasSubtitle || !videoInfo.isEmpty {
             bindHttpServer()
-            try? httpServer.start(0)
-            httpPort = (try? httpServer.port()) ?? 0
+            do {
+                try httpServer.start(0, host: "127.0.0.1")
+                httpPort = try httpServer.port()
+                Logger.debug("[playback-proxy] listening on loopback port \(httpPort)")
+            } catch {
+                httpServer.stop()
+                httpPort = 0
+                Logger.warn("[playback-proxy] startup failed: \(error)")
+            }
         }
         for subtitle in subtitles {
             if let url = subtitle.url {
@@ -432,9 +429,10 @@ final class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoader
         }
 
         // i-frame
-        if let video = videos.last, let url = video.playableURLs.first {
+        if let video = videos.last, let url = video.playableURLs.first,
+           let resolution = Self.validVideoResolution(width: video.width, height: video.height) {
             let media = """
-            #EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=\(Self.peakBandwidth(forAverage: video.bandwidth)),RESOLUTION=\(video.width!)x\(video.height!),URI="\(URLs.customDashPrefix)\(videoInfo.count)"
+            #EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=\(Self.peakBandwidth(forAverage: video.bandwidth)),RESOLUTION=\(resolution),URI="\(URLs.customDashPrefix)\(videoInfo.count)"
 
             """
             masterPlaylist.append(media)
@@ -446,9 +444,100 @@ final class BilibiliVideoResourceLoaderDelegate: NSObject, AVAssetResourceLoader
         Logger.debug("masterPlaylist: \(masterPlaylist)")
     }
 
-    func prewarmPrimaryVideoIndex() async {
+    private static func validVideoResolution(width: Int?, height: Int?) -> String? {
+        guard let width, let height, width > 0, height > 0 else { return nil }
+        return "\(width)x\(height)"
+    }
+
+    func prewarmPrimaryMediaIndexes() async {
         guard let firstVideo = videoInfo.first else { return }
-        _ = await segmentInfoCache.sidx(from: firstVideo.info, preferredHost: preferredHost)
+        async let videoIndex = segmentInfoCache.sidx(from: firstVideo.info, preferredHost: preferredHost)
+        if let primaryAudioInfo {
+            async let audioIndex = segmentInfoCache.sidx(from: primaryAudioInfo, preferredHost: preferredHost)
+            _ = await (videoIndex, audioIndex)
+        } else {
+            _ = await videoIndex
+        }
+    }
+
+    private func cachedSegmentURL(url: String, range: String) -> String? {
+        let key = url + "|" + range
+        guard httpPort > 0, warmSegments.withLock({ $0[key] != nil }) else { return nil }
+        var components = URLComponents(string: "http://127.0.0.1:\(httpPort)/warm-segment")!
+        components.queryItems = [URLQueryItem(name: "key", value: key)]
+        return components.url?.absoluteString
+    }
+
+    func prewarmSegments(at seconds: Int) async {
+        guard httpPort > 0, let video = videoInfo.first else { return }
+        let started = ContinuousClock.now
+        for info in [video.info, primaryAudioInfo].compactMap({ $0 }) {
+            guard !Task.isCancelled,
+                  let result = await segmentInfoCache.sidx(from: info, preferredHost: preferredHost),
+                  result.sidx.timescale > 0,
+                  let indexEnd = Int(info.segment_base.index_range.split(separator: "-").last ?? "") else { continue }
+            let ranges = Self.warmupRanges(index: result.sidx, indexEnd: indexEnd,
+                                          initialization: info.segment_base.initialization, seconds: seconds)
+            for range in ranges {
+                guard !Task.isCancelled, started.duration(to: .now) < .seconds(3) else { return }
+                await warmSegment(url: result.url, range: range)
+            }
+        }
+        let bytes = warmSegments.withLock { $0.values.reduce(0) { $0 + $1.count } }
+        Logger.info("[warmup] prepared \(bytes) bytes near \(seconds)s")
+    }
+
+    static func warmupRanges(index: SidxParseUtil.Sidx, indexEnd: Int, initialization: String, seconds: Int) -> [String] {
+        guard index.timescale > 0, indexEnd >= 0, index.firstOffset >= 0 else { return [] }
+        var offset = indexEnd + 1 + index.firstOffset
+        var time = Double(index.earliestPresentationTime) / Double(index.timescale)
+        var ranges = [initialization]
+        for segment in index.segments {
+            guard segment.size > 0, segment.duration > 0, segment.type == 0 else { return ranges }
+            let end = time + Double(segment.duration) / Double(index.timescale)
+            if Double(max(0, seconds)) < end {
+                ranges.append("\(offset)-\(offset + segment.size - 1)")
+                break
+            }
+            offset += segment.size
+            time = end
+        }
+        return ranges
+    }
+
+    private func warmSegment(url: String, range: String) async {
+        let parts = range.split(separator: "-", omittingEmptySubsequences: false)
+        let bounds = parts.compactMap { Int($0) }
+        guard !Task.isCancelled, parts.count == 2, bounds.count == 2, bounds[0] >= 0, bounds[1] >= bounds[0],
+              bounds[1] - bounds[0] < 2_097_152, let urlValue = URL(string: url) else { return }
+        let key = url + "|" + range
+        guard !warmSegments.withLock({ $0[key] != nil }) else { return }
+        let count = bounds[1] - bounds[0] + 1
+        guard warmSegments.withLock({ $0.values.reduce(0) { $0 + $1.count } + count <= 4_194_304 }) else { return }
+        var request = URLRequest(url: urlValue)
+        request.timeoutInterval = 1.5
+        request.setValue("bytes=\(range)", forHTTPHeaderField: "Range")
+        request.setValue(Keys.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(Keys.referer(for: aid), forHTTPHeaderField: "Referer")
+        do {
+            let (bytes, response) = try await URLSession.shared.bytes(for: request)
+            guard let response = response as? HTTPURLResponse, response.statusCode == 206,
+                  response.value(forHTTPHeaderField: "Content-Range")?.hasPrefix("bytes \(range)/") == true else { return }
+            var data = Data()
+            data.reserveCapacity(count)
+            for try await byte in bytes {
+                try Task.checkCancellation()
+                guard data.count < count else { return }
+                data.append(byte)
+            }
+            try Task.checkCancellation()
+            guard data.count == count else { return }
+            warmSegments.withLock { cache in
+                if cache.values.reduce(0, { $0 + $1.count }) + count <= 4_194_304 { cache[key] = data }
+            }
+        } catch {
+            Logger.debug("[warmup] segment unavailable; retaining CDN playback")
+        }
     }
 
     func cancelPendingIndexLoads() {
@@ -552,6 +641,12 @@ private extension BilibiliVideoResourceLoaderDelegate {
     }
 
     func bindHttpServer() {
+        httpServer["/warm-segment"] = { [weak self] request in
+            guard let key = request.queryParams.first(where: { $0.0 == "key" })?.1,
+                  let data = self?.warmSegments.withLock({ $0[key] }) else { return .notFound() }
+            Logger.info("[warmup] served cached segment: \(data.count) bytes")
+            return .ok(.binary(data))
+        }
         httpServer["/subtitle"] = { [weak self] req in
             if let url = req.queryParams.first(where: { $0.0 == "u" })?.1 {
                 if let content = self?.subtitles.withLock({ $0[url] }) {
@@ -619,8 +714,8 @@ extension VideoPlayURLInfo.DashInfo.DashMediaInfo {
         BVideoUrlUtils.sortUrls(base: base_url, backup: backup_url)
     }
 
-    var isHevc: Bool {
-        return codecs.starts(with: "hev") || codecs.starts(with: "hvc") || codecs.starts(with: "dvh1")
+    var isAvc: Bool {
+        codecs.starts(with: "avc1") || codecs.starts(with: "avc3")
     }
 }
 
@@ -636,12 +731,12 @@ actor SidxDownloader {
     }
 
     // sidx 只有几 KB，用短超时的独立 Session，避免默认 60s 超时把起播卡死
-    private static let session: Session = {
+    private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 6
         config.timeoutIntervalForResource = 10
         config.headers = HTTPHeaders(["User-Agent": Keys.userAgent])
-        return Session(configuration: config)
+        return URLSession(configuration: config)
     }()
 
     private let maxEntries: Int
@@ -734,13 +829,13 @@ actor SidxDownloader {
             guard !Task.isCancelled else { return nil }
             let host = URLComponents(string: url)?.host ?? url
             let start = Date()
-            if let res = try? await Self.session.request(url,
-                                                         headers: ["Range": "bytes=\(range)",
-                                                                   "Referer": "https://www.bilibili.com/"])
-                .serializingData().result.get(),
+            if let urlValue = URL(string: url),
+                let res = try? await Self.downloadIndex(url: urlValue, range: range),
                 !Task.isCancelled,
                 let segment = SidxParseUtil.processIndexData(data: res),
-                !segment.segments.isEmpty
+                let end = Int(range.split(separator: "-").last ?? ""), end < Int.max,
+                segment.firstOffset <= Int.max - end - 1,
+                segment.segments.reduce(segment.firstOffset, { $0 + $1.size }) <= Int.max - end - 1
             {
                 Logger.info("sidx ok in \(elapsedMs(since: start))ms from \(host)")
                 return SidxResult(sidx: segment, url: url)
@@ -748,5 +843,29 @@ actor SidxDownloader {
             Logger.warn("sidx download failed in \(elapsedMs(since: start))ms on \(host), try next url")
         }
         return nil
+    }
+
+    private static func downloadIndex(url: URL, range: String) async throws -> Data? {
+        let parts = range.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 2, let start = Int(parts[0]), let end = Int(parts[1]),
+              start >= 0, end >= start, end - start < 1_048_576 else { return nil }
+        let count = end - start + 1
+        var request = URLRequest(url: url)
+        request.setValue("bytes=\(range)", forHTTPHeaderField: "Range")
+        request.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+        let (bytes, response) = try await session.bytes(for: request)
+        defer { bytes.task.cancel() }
+        guard let response = response as? HTTPURLResponse, response.statusCode == 206,
+              response.value(forHTTPHeaderField: "Content-Range")?.hasPrefix("bytes \(range)/") == true,
+              response.expectedContentLength == -1 || response.expectedContentLength == Int64(count) else { return nil }
+        var data = Data()
+        data.reserveCapacity(count)
+        for try await byte in bytes {
+            try Task.checkCancellation()
+            guard data.count < count else { return nil }
+            data.append(byte)
+        }
+        try Task.checkCancellation()
+        return data.count == count ? data : nil
     }
 }

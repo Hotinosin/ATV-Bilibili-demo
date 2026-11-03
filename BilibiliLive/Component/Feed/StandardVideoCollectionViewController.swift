@@ -21,6 +21,12 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
     private var reloadRequested = false
     private var reloadVersion = 0
     private var page = 0
+    private var refreshTask: Task<Void, Never>?
+    private var paginationTask: Task<Void, Never>?
+    private var prefetchTask: Task<Void, Never>?
+    private var prefetchIdentity: String?
+    private var prefetchCache = PlayContextCache()
+    private lazy var prefetchMedia = PlayerMediaWarmupManager(playContextCache: prefetchCache)
 
     var backMenuAction: (() -> Void)?
     var didUpdateFocus: (() -> Void)?
@@ -28,12 +34,18 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
     var isShowTopCover: (() -> Bool)?
     var isNeedFocusToMenu: (() -> Bool)?
 
-    deinit {
+    isolated deinit {
+        refreshTask?.cancel()
+        paginationTask?.cancel()
+        prefetchTask?.cancel()
+        let cache = prefetchCache
+        let media = prefetchMedia
+        Task { await media.cancelAll(); await cache.cancelAll() }
         print("🧹 StandardVideoCollectionViewController deinitialized")
     }
     
     override var preferredFocusEnvironments: [UIFocusEnvironment] {
-        return [collectionVC.collectionView]
+        return [collectionVC]
     }
 
     override func viewDidLoad() {
@@ -53,7 +65,8 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
         collectionVC.didUpdateFocus = didUpdateFocus
         collectionVC.didSelectToLastLeft = didSelectToLastLeft
         
-        BLAfter(afterTime: 5) {
+        BLAfter(afterTime: 5) { [weak self] in
+            guard let self else { return }
             if self.isNeedFocusToMenu?() ?? false{
                 self.focusToMenuView.alpha = 1
                 self.view.addSubview(self.focusToMenuView)
@@ -72,7 +85,45 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
         autoReloadIfNeed()
     }
 
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if presentedViewController == nil { clearPrefetch() }
+        guard isBeingDismissed || isMovingFromParent || navigationController?.isBeingDismissed == true else { return }
+        reloadVersion += 1
+        reloadRequested = false
+        refreshTask?.cancel()
+        paginationTask?.cancel()
+        paginationTask = nil
+        collectionVC.finishLoading()
+    }
+
     func setupCollectionView() {
+        collectionVC.onFocusedData = { [weak self] data in
+            guard let self, let record = data as? T, record.aid > 0,
+                  self.presentedViewController == nil else { return }
+            let identity = "\(record.aid).\(record.cid)"
+            guard identity != self.prefetchIdentity else { return }
+            self.prefetchTask?.cancel()
+            self.prefetchIdentity = identity
+            let cache = self.prefetchCache
+            let info = PlayInfo(aid: record.aid, cid: record.cid, title: record.title,
+                                ownerName: record.ownerName, coverURL: record.pic)
+            self.prefetchTask = Task {
+                do {
+                    try Task.checkCancellation()
+                    await cache.trim(keeping: [info])
+                    try await Task.sleep(for: .milliseconds(750))
+                    try Task.checkCancellation()
+                    await cache.preload(playInfo: info, mode: .regular)
+                } catch { }
+            }
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(clearPrefetch),
+            name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(clearPrefetch),
+            name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(clearPrefetch),
+            name: AccountManager.didUpdateNotification, object: nil)
         collectionVC.pageSize = 20
         collectionVC.didSelect = {
             [weak self] in
@@ -94,14 +145,44 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
 
     func goDetail(with record: T) {
         let detailVC = VideoDetailViewController.create(aid: record.aid, cid: record.cid, coverURL: record.pic)
+        detailVC.playbackSourceFrame = collectionVC.selectedThumbnailFrame
+        configurePrefetch(for: detailVC, record: record)
         detailVC.present(from: self)
     }
 
+    func configurePrefetch(for detailVC: VideoDetailViewController, record: T) {
+        detailVC.configurePrefetch(cache: prefetchCache, media: prefetchMedia,
+                                   title: record.title, ownerName: record.ownerName)
+    }
+
+    @objc private func clearPrefetch() {
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        prefetchIdentity = nil
+        let cache = prefetchCache
+        let media = prefetchMedia
+        // Detach preparation owned by an open detail/player instead of invalidating its active load.
+        prefetchCache = PlayContextCache()
+        prefetchMedia = PlayerMediaWarmupManager(playContextCache: prefetchCache)
+        guard presentedViewController == nil else { return }
+        Task { await media.cancelAll(); await cache.cancelAll() }
+    }
+
     func reloadData() {
+        clearPrefetch()
         reloadVersion += 1
-        Task {
+        paginationTask?.cancel()
+        paginationTask = nil
+        collectionVC.finishLoading()
+        if refreshTask != nil {
+            reloadRequested = true
+            refreshTask?.cancel()
+            return
+        }
+        refreshTask = Task { [weak self] in
+            guard let self else { return }
             await reallyReloadData()
-            reloadOtherRequest()
+            if !Task.isCancelled { reloadOtherRequest() }
         }
     }
 
@@ -118,19 +199,26 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
             return
         }
         reloading = true
+        let version = reloadVersion
         defer {
             reloading = false
+            refreshTask = nil
             if reloadRequested {
                 reloadRequested = false
                 reloadData()
             }
         }
-        lastReloadDate = Date()
-        page = 1
         do {
+            try Task.checkCancellation()
             let res = try await request(page: 1)
-            if !reloadRequested { applyReloadedData(res) }
+            guard !Task.isCancelled, version == reloadVersion else { return }
+            lastReloadDate = Date()
+            page = 1
+            // Applying a short first page can synchronously request the next page.
+            reloading = false
+            applyReloadedData(res)
         } catch let err {
+            guard !Task.isCancelled, version == reloadVersion else { return }
             let alert = UIAlertController(title: "Error", message: "\(err)", preferredStyle: .alert)
             alert.addAction(.init(title: "Ok", style: .cancel))
             present(alert, animated: true)
@@ -140,15 +228,26 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
     // MARK: - Private
 
     private func loadMore() {
-        guard supportPullToLoad() else { return }
+        guard supportPullToLoad(), !reloading, paginationTask == nil else {
+            collectionVC.finishLoading()
+            return
+        }
         let version = reloadVersion
-        Task {
+        let nextPage = page + 1
+        paginationTask = Task { [weak self] in
+            guard let self else { return }
             do {
-                if let res = (try? await request(page: page + 1)) {
-                    guard version == reloadVersion else { return }
-                    collectionVC.appendData(displayData: res)
-                    page = page + 1
-                }
+                let res = try await request(page: nextPage)
+                guard !Task.isCancelled, version == reloadVersion else { return }
+                page = nextPage
+                paginationTask = nil
+                collectionVC.appendData(displayData: res)
+            } catch {
+                guard version == reloadVersion else { return }
+                paginationTask = nil
+                collectionVC.finishLoading()
+                guard !Task.isCancelled else { return }
+                Logger.warn(error)
             }
         }
     }
@@ -156,9 +255,8 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
     func autoReloadIfNeed() {
         guard isViewLoaded, view.window != nil else { return }
         guard Date().timeIntervalSince(lastReloadDate) > reloadInterval else { return }
-        Task {
-            await reallyReloadData()
-        }
+        guard refreshTask == nil else { return }
+        reloadData()
     }
 
     @objc private func didBecomeActive() {

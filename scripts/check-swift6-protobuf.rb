@@ -10,7 +10,7 @@ setters = config.scan(/set \{\s*([^}]+)\}/).flatten
 abort 'FAIL: protobuf storage mutation bypasses copy-on-write' unless setters.length == 23 && setters.all? { |body| body.strip.start_with?('_uniqueStorage().') }
 # The version sentinel is fileprivate in each production source file.
 source += view.gsub('_GeneratedWithProtocGenSwiftVersion', '_GeneratedViewWithProtocGenSwiftVersion')
-swift = "import Foundation\n" + source + <<~SWIFT
+swift = "import Foundation\nimport CryptoKit\n" + source + <<~SWIFT
   @main struct Check {
       static func main() throws {
           assert(DmColorfulType.allCases == [.noneType, .vipGradualColor])
@@ -51,6 +51,29 @@ swift = "import Foundation\n" + source + <<~SWIFT
           let configJSONDecoded = try DanmuWebPlayerConfig(jsonString: configCopy.jsonString())
           assert(configJSONDecoded == configCopy)
           assert(!DanmuWebPlayerConfig().dmSwitch)
+          for (index, path) in CommandLine.arguments.dropFirst().enumerated() {
+              let payload = try Data(contentsOf: URL(fileURLWithPath: path))
+              let json: String
+              let encoded: Data
+              if index == 0 {
+                  let reply = try DmWebViewReply(serializedBytes: payload)
+                  json = try reply.jsonString()
+                  encoded = try reply.serializedData()
+                  let roundTrip = try DmWebViewReply(serializedBytes: encoded)
+                  assert(roundTrip == reply)
+              } else {
+                  let reply = try DmSegMobileReply(serializedBytes: payload)
+                  assert(!reply.elems.isEmpty)
+                  json = try reply.jsonString()
+                  encoded = try reply.serializedData()
+                  let roundTrip = try DmSegMobileReply(serializedBytes: encoded)
+                  assert(roundTrip == reply)
+                  print("elements=\\(reply.elems.count)")
+              }
+              let object = try JSONSerialization.jsonObject(with: Data(json.utf8))
+              let canonical = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+              print("fixture=\\(index) semantic=\\(SHA256.hash(data: canonical)) wire=\\(SHA256.hash(data: encoded))")
+          }
           print("PASS: Swift 6 actual protobuf model, enum cases and binary round trip")
       }
   }
@@ -67,7 +90,8 @@ Dir.mktmpdir('atv-protobuf-check-') do |dir|
   puts output unless output.empty?
   abort 'FAIL: Swift 6 protobuf compilation' unless status.success?
   if ARGV.include?('--simulator')
-    output, status = Open3.capture2e('xcrun', 'simctl', 'spawn', 'booted', binary)
+    fixtures = ENV.fetch('ATV_PB_FIXTURES', '').split(File::PATH_SEPARATOR)
+    output, status = Open3.capture2e('xcrun', 'simctl', 'spawn', 'booted', binary, *fixtures)
     puts output
     abort 'FAIL: protobuf round trip' unless status.success?
   else

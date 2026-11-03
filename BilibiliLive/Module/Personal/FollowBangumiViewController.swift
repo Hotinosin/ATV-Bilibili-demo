@@ -34,21 +34,22 @@ final class CinemaViewController: SegmentViewController {
     }
 }
 
-private final class CinemaFilterHeaderView: UICollectionReusableView {}
-
 final class CinemaListViewController: StandardVideoCollectionViewController<CinemaIndexItem> {
     let type: Int
     private let filterState = CinemaFiltersState()
-    private lazy var filterHost = UIHostingController(rootView: CinemaFiltersView(
-        state: filterState,
-        onSelect: { [weak self] field, keyword in self?.applyFilter(field: field, keyword: keyword) },
-        onReset: { [weak self] in
-            self?.order = nil
-            self?.filters.removeAll()
-            self?.updateFilterSelection()
-            self?.reloadFilteredData()
-        }
-    ))
+    private var filterView: some View {
+        CinemaFiltersView(
+            state: filterState,
+            onSelect: { [weak self] field, keyword in self?.applyFilter(field: field, keyword: keyword) },
+            onReset: { [weak self] in
+                self?.order = nil
+                self?.filters.removeAll()
+                self?.updateFilterSelection()
+                self?.reloadFilteredData()
+            }
+        ).frame(minHeight: 148)
+    }
+    private var conditionsTask: Task<Void, Never>?
     private var conditions: CinemaIndexConditions?
     private var filters: [String: String] = [:]
     private var order: String?
@@ -65,31 +66,25 @@ final class CinemaListViewController: StandardVideoCollectionViewController<Cine
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        collectionVC.addChild(filterHost)
-        filterHost.safeAreaRegions = []
-        filterHost.view.backgroundColor = .clear
-        filterHost.didMove(toParent: collectionVC)
-        Task { [weak self] in
+        conditionsTask = Task { [weak self] in
             guard let self else { return }
-            self.conditions = try? await WebRequest.requestCinemaConditions(type: self.type)
+            let conditions = try? await WebRequest.requestCinemaConditions(type: self.type)
+            guard !Task.isCancelled else { return }
+            self.conditions = conditions
             self.showInlineFilters()
+            self.conditionsTask = nil
         }
     }
+
+    isolated deinit { conditionsTask?.cancel() }
 
     override func setupCollectionView() {
         super.setupCollectionView()
         collectionVC.pageSize = 24
         collectionVC.showHeader = true
-        collectionVC.customHeaderConfig = FeedHeaderConfig(viewType: CinemaFilterHeaderView.self, estimatedHeight: 164) { [weak self] header, _ in
-            guard let self else { return }
-            header.addSubview(self.filterHost.view)
-            self.filterHost.view.snp.remakeConstraints { make in
-                make.top.bottom.equalToSuperview().inset(8)
-                make.leading.trailing.equalToSuperview().inset((self.collectionVC.styleOverride ?? Settings.displayStyle).hSpacing)
-            }
-        }
+        collectionVC.setHeader(filterView)
         collectionVC.loadViewIfNeeded()
-        collectionVC.collectionView.contentInset = UIEdgeInsets(top: SegmentViewController.contentTopInset, left: 0, bottom: 40, right: 0)
+        collectionVC.contentInset = UIEdgeInsets(top: SegmentViewController.contentTopInset, left: 0, bottom: 40, right: 0)
     }
 
     override func request(page: Int) async throws -> [CinemaIndexItem] {
@@ -138,7 +133,7 @@ final class CinemaListViewController: StandardVideoCollectionViewController<Cine
     }
 
     private func reloadFilteredData() {
-        collectionVC.collectionView.setContentOffset(CGPoint(x: 0, y: -collectionVC.collectionView.contentInset.top), animated: false)
+        collectionVC.resetScrollPosition()
         reloadData()
     }
 
@@ -259,6 +254,10 @@ struct CinemaIndexResponse: Codable {
 }
 
 final class SubscribedSeriesCategoriesViewController: SegmentViewController {
+    static let tabsTop: CGFloat = 110
+    static let tabsHeight: CGFloat = 64
+    static let gridTop: CGFloat = tabsTop + tabsHeight + 16
+
     override func viewDidLoad() {
         categories = [
             CategoryDisplayModel(title: "全部", contentVC: SubscribedSeriesViewController()),
@@ -266,11 +265,11 @@ final class SubscribedSeriesCategoriesViewController: SegmentViewController {
             CategoryDisplayModel(title: "电影", contentVC: FilteredSubscribedSeriesViewController(seasonType: 2)),
             CategoryDisplayModel(title: "电视剧", contentVC: FilteredSubscribedSeriesViewController(seasonType: 5)),
         ]
+        tabFontSize = 20
         super.viewDidLoad()
-        segmentedControl.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 20, weight: .bold)], for: .normal)
         segmentedControl.snp.updateConstraints { make in
-            make.top.equalToSuperview().offset(112)
-            make.height.equalTo(50)
+            make.top.equalToSuperview().offset(Self.tabsTop)
+            make.height.equalTo(Self.tabsHeight)
         }
     }
 }
@@ -282,7 +281,8 @@ class SubscribedSeriesViewController: StandardVideoCollectionViewController<Foll
         collectionVC.pageSize = 24
         collectionVC.showHeader = false
         collectionVC.loadViewIfNeeded()
-        collectionVC.collectionView.contentInset = UIEdgeInsets(top: 180, left: 0, bottom: 40, right: 0)
+        collectionVC.contentInset = UIEdgeInsets(top: SubscribedSeriesCategoriesViewController.gridTop,
+                                               left: 0, bottom: 40, right: 0)
     }
 
     override func request(page: Int) async throws -> [FollowBangumiListData.Bangumi] {
@@ -364,7 +364,7 @@ class BangumiListViewController: StandardVideoCollectionViewController<FollowBan
         super.setupCollectionView()
         collectionVC.pageSize = 24
         collectionVC.loadViewIfNeeded()
-        collectionVC.collectionView.contentInset = UIEdgeInsets(top: 160, left: 0, bottom: 40, right: 0)
+        collectionVC.contentInset = UIEdgeInsets(top: SegmentViewController.contentTopInset, left: 0, bottom: 40, right: 0)
     }
 
     override func request(page: Int) async throws -> [FollowBangumiListData.Bangumi] {

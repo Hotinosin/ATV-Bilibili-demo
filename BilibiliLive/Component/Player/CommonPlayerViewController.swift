@@ -9,10 +9,11 @@ import AVKit
 import UIKit
 
 class CommonPlayerViewController: UIViewController {
-    private let playerVC = AVPlayerViewController()
+    let playerVC = AVPlayerViewController()
     var playerContentOverlayView: UIView? { playerVC.contentOverlayView }
     private var activePlugins = [CommonPlayerPlugin]()
     private var isInstallingPlugins = false
+    private var transportBarVisible = false
     private var observations = Set<NSKeyValueObservation>()
     private var rateObserver: NSKeyValueObservation?
     private var statusObserver: NSKeyValueObservation?
@@ -21,6 +22,9 @@ class CommonPlayerViewController: UIViewController {
     private var playbackStalledObserver: Any?
     private var isEnd = false
     private var isRestoringFromPip = false
+    private var hasStoppedPlayback = false
+    private let startupTime = ContinuousClock.now
+    private var reportedFirstFrame = false
     /// 新 AVPlayerItem ready 后是否自动 play。换 CDN host 等场景可临时关掉，由调用方按用户暂停状态决定是否续播。
     var autoPlayWhenReady = true
     var showsPlaybackControls = true
@@ -51,13 +55,26 @@ class CommonPlayerViewController: UIViewController {
             }
         }
         observations.insert(playerObservation)
+        observations.insert(playerVC.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.playerVC.isReadyForDisplay, !self.reportedFirstFrame else { return }
+                self.reportedFirstFrame = true
+                let elapsed = self.startupTime.duration(to: .now).components
+                let milliseconds = elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
+                Logger.info("[startup] first video frame ready in \(milliseconds)ms")
+            }
+        })
         activePlugins.forEach { $0.playerDidLoad(playerVC: playerVC) }
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        activePlugins.forEach { $0.playerDidDismiss(playerVC: playerVC) }
-        cleanUpPlayerOnExit()
+        if shouldEndPlayback { stopPlayback() }
+    }
+
+    var shouldEndPlayback: Bool {
+        let isPictureInPictureRunning = PipRecorder.shared.playingPipViewController.contains { $0.playerVC == playerVC }
+        return (isBeingDismissed || isMovingFromParent || navigationController?.isBeingDismissed == true) && !isPictureInPictureRunning
     }
 
     override var preferredFocusEnvironments: [UIFocusEnvironment] {
@@ -69,6 +86,7 @@ class CommonPlayerViewController: UIViewController {
             return
         }
         plugin.addViewToPlayerOverlay(container: playerVC.contentOverlayView!)
+        plugin.transportBarVisibilityDidChange(transportBarVisible)
         activePlugins.append(plugin)
         plugin.playerDidLoad(playerVC: playerVC)
         if !isInstallingPlugins, playerVC.transportBarCustomMenuItems.isEmpty == false {
@@ -125,6 +143,14 @@ class CommonPlayerViewController: UIViewController {
             let newMenus = activePlugin.addMenuItems(current: &menus)
             menus.append(contentsOf: newMenus)
         }
+        let order = ["danmu", "video", "setting"]
+        menus = menus.enumerated().sorted { lhs, rhs in
+            let left = (lhs.element as? UIMenu)?.identifier.rawValue ?? ""
+            let right = (rhs.element as? UIMenu)?.identifier.rawValue ?? ""
+            let l = left == "setting" ? order.count + 1 : (order.firstIndex(of: left) ?? order.count)
+            let r = right == "setting" ? order.count + 1 : (order.firstIndex(of: right) ?? order.count)
+            return l == r ? lhs.offset < rhs.offset : l < r
+        }.map(\.element)
         playerVC.transportBarCustomMenuItems = menus
     }
 
@@ -143,10 +169,13 @@ class CommonPlayerViewController: UIViewController {
     }
 
     private func cleanUpPlayerOnExit(force: Bool = false) {
-        let isPictureInPictureRunning = PipRecorder.shared.playingPipViewController.contains { $0.playerVC == playerVC }
-        let shouldCleanUp = force || ((isBeingDismissed || isMovingFromParent || navigationController?.isBeingDismissed == true) && !isPictureInPictureRunning)
-        guard shouldCleanUp else { return }
+        guard !hasStoppedPlayback, force || shouldEndPlayback else { return }
+        hasStoppedPlayback = true
+        activePlugins.forEach { $0.playerDidDismiss(playerVC: playerVC) }
 
+        // AVKit's display observation must end before its backing layer is released.
+        observations.forEach { $0.invalidate() }
+        observations.removeAll()
         cleanUpObserver()
 
         let player = playerVC.player
@@ -251,6 +280,15 @@ extension CommonPlayerViewController {
 }
 
 extension CommonPlayerViewController: @MainActor AVPlayerViewControllerDelegate {
+    func playerViewController(_ playerViewController: AVPlayerViewController,
+                              willTransitionToVisibilityOfTransportBar visible: Bool,
+                              with coordinator: AVPlayerViewControllerAnimationCoordinator) {
+        transportBarVisible = visible
+        coordinator.addCoordinatedAnimations {
+            self.activePlugins.forEach { $0.transportBarVisibilityDidChange(visible) }
+        }
+    }
+
     @objc func playerViewControllerShouldDismiss(_ playerViewController: AVPlayerViewController) -> Bool {
         if let presentedViewController = UIViewController.topMostViewController() as? CommonPlayerViewController,
            presentedViewController.playerVC == playerViewController
@@ -270,11 +308,16 @@ extension CommonPlayerViewController: @MainActor AVPlayerViewControllerDelegate 
         PipRecorder.shared.playingPipViewController.append(self)
     }
 
+    func playerViewController(_ playerViewController: AVPlayerViewController, failedToStartPictureInPictureWithError error: Error) {
+        PipRecorder.shared.playingPipViewController.removeAll { $0.playerVC == playerViewController }
+        if shouldEndPlayback { stopPlayback() }
+    }
+
     func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
         PipRecorder.shared.playingPipViewController.removeAll { $0.playerVC == playerViewController }
         if !isRestoringFromPip {
             // 用户点 ✕ 关闭 PiP，清理资源
-            cleanUpPlayerOnExit(force: true)
+            stopPlayback()
         }
         isRestoringFromPip = false
     }
@@ -282,12 +325,12 @@ extension CommonPlayerViewController: @MainActor AVPlayerViewControllerDelegate 
     @objc func playerViewController(_ playerViewController: AVPlayerViewController,
                                     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void)
     {
-        isRestoringFromPip = true
         let presentedViewController = UIViewController.topMostViewController()
         guard let containerPlayer = PipRecorder.shared.playingPipViewController.first(where: { $0.playerVC == playerViewController }) else {
             completionHandler(false)
             return
         }
+        isRestoringFromPip = true
         if presentedViewController is CommonPlayerViewController {
             let parent = presentedViewController.presentingViewController
             presentedViewController.dismiss(animated: false) {

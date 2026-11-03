@@ -56,15 +56,6 @@
       }
     },
     {
-      "identity" : "marqueelabel",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/cbpowell/MarqueeLabel",
-      "state" : {
-        "branch" : "master",
-        "revision" : "c6b4da400c00dfd5db7a4f6e4915ca531d95fc49"
-      }
-    },
-    {
       "identity" : "pocketsvg",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/pocketsvg/PocketSVG.git",
@@ -152,15 +143,6 @@
       "state" : {
         "revision" : "af76cf3ef710b6ca5f8c05f3a31307d44a3c5828",
         "version" : "5.0.2"
-      }
-    },
-    {
-      "identity" : "swiftyxmlparser",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/yahoojapan/SwiftyXMLParser",
-      "state" : {
-        "revision" : "d7a1d23f04c86c1cd2e8f19247dd15d74e0ea8be",
-        "version" : "5.6.0"
       }
     }
   ],

@@ -10,6 +10,7 @@ import UIKit
 
 class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     var onLoadFailure: ((String) -> Void)?
+    var onVideoFormatChange: ((String?) -> Void)?
 
     private weak var playerVC: AVPlayerViewController?
     private var playerDelegate: BilibiliVideoResourceLoaderDelegate?
@@ -22,7 +23,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     private var currentQualityId: Int?
     private var currentPlaybackTime: Double = 0
     // 记录最近一次实际用于加载的 maxQuality/streamIndex，host 切换时原样复用，
-    // 不去动用户当前的画质模式（自动多档 fallback 还是手动锁定某一档）
+    // 不改变用户选定的固定画质与编码。
     private var lastMaxQuality: Int?
     private var lastStreamIndex: Int?
 
@@ -45,6 +46,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     private var lastNetworkLogAt: TimeInterval?
     private var loadTask: Task<Void, Never>?
     private var loadGeneration = 0
+    private var subtitlesWereDisabled = false
 
     init(playInfo: PlayInfo,
          detailData: PlayerDetailData,
@@ -98,6 +100,17 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         stopNetworkLogging()
         player.pause()
         player.replaceCurrentItem(with: nil)
+    }
+
+    func playerDidEnd(player: AVPlayer) {
+        reportProgress(player: player)
+    }
+
+    private func reportProgress(player: AVPlayer) {
+        guard reportWatchHistory else { return }
+        let seconds = player.currentTime().seconds
+        guard seconds.isFinite, seconds > 0 else { return }
+        WebRequest.reportWatchHistory(aid: playData.aid, cid: playData.cid, currentTime: Int(seconds), epid: playData.epid, seasonId: playData.seasonId, subType: playData.subType)
     }
 
     func addMenuItems(current: inout [UIMenuElement]) -> [UIMenuElement] {
@@ -336,24 +349,17 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     }
 
     func playerDidDismiss(playerVC: AVPlayerViewController) {
-        guard reportWatchHistory else { return }
-        guard let currentTime = playerVC.player?.currentTime().seconds, currentTime > 0 else { return }
-        WebRequest.reportWatchHistory(aid: playData.aid, cid: playData.cid, currentTime: Int(currentTime), epid: playData.epid, seasonId: playData.seasonId, subType: playData.subType)
+        if let player = playerVC.player { reportProgress(player: player) }
     }
 
     /// 与资源加载器选主视频流的逻辑对齐，取出该流各 CDN host 的代表 URL，供起播轻量测速。
     private func primaryCDNCandidates(from info: VideoPlayURLInfo, maxQuality: Int?, streamIndex: Int?) -> [String] {
         var videos = info.dash.video
-        if Settings.preferAvc {
-            let videosMap = Dictionary(grouping: videos, by: { $0.id })
-            for (key, values) in videosMap {
-                if values.contains(where: { !$0.isHevc }) {
-                    videos.removeAll(where: { $0.id == key && $0.isHevc })
-                }
-            }
-        }
-        if let streamIndex, streamIndex < info.dash.video.count {
-            videos = [info.dash.video[streamIndex]]
+        if Settings.disableAV1 { videos.removeAll { $0.codecs.lowercased().hasPrefix("av01") } }
+        videos = Settings.videoCodecPreference.select(from: videos, codec: { $0.codecs })
+        if let streamIndex, info.dash.video.indices.contains(streamIndex) {
+            let selected = info.dash.video[streamIndex]
+            videos = Settings.disableAV1 && selected.codecs.lowercased().hasPrefix("av01") ? videos : [selected]
         } else if let maxQuality {
             let matching = videos.filter { $0.id == maxQuality }
             if let best = matching.max(by: { $0.bandwidth < $1.bandwidth }) {
@@ -378,6 +384,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
     }
 
     func playerWillCleanUp(playerVC: AVPlayerViewController) {
+        if let player = playerVC.player { reportProgress(player: player) }
         invalidatePendingLoad(tearingDown: true)
     }
 
@@ -459,6 +466,7 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
         let delegate = prepared.delegate
         let asset = prepared.asset
         playerDelegate = delegate
+        onVideoFormatChange?(delegate.videoFormatLabel)
 
         // AVKit 不允许在同一场全屏播放里反复切换该属性，因此只在首次装配资源时计算一次。
         if !isQualitySwitch {
@@ -554,7 +562,18 @@ class BVideoPlayPlugin: NSObject, CommonPlayerPlugin {
               !Task.isCancelled,
               let playerVC
         else { return }
+        if let previousItem = playerVC.player?.currentItem,
+           let group = try? await previousItem.asset.loadMediaSelectionGroup(for: .legible) {
+            guard loadGeneration == generation, !Task.isCancelled else { return }
+            subtitlesWereDisabled = previousItem.currentMediaSelection.selectedMediaOption(in: group) == nil
+        }
         let playerItem = AVPlayerItem(asset: asset)
+        if subtitlesWereDisabled,
+           let group = try? await asset.loadMediaSelectionGroup(for: .legible) {
+            guard loadGeneration == generation, !Task.isCancelled else { return }
+            // Explicit selection prevents automatic media criteria from re-enabling subtitles.
+            playerItem.select(nil, in: group)
+        }
 
         // 设置 preferredPeakBitRate 为一个很高的值，让 AVPlayer 优先选择高码率流
         // 0 表示无限制，让 AVPlayer 根据网络条件自动选择最高可用码率

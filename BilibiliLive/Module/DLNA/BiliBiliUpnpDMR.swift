@@ -90,7 +90,7 @@ final class BiliBiliUpnpDMR: NSObject {
                 self?.sessions.remove(session)
             }
         }, processor: { [weak self] session, frame in
-            DispatchQueue.main.async { [weak self] in
+            session.enqueueCommand(frame: frame) { [weak self] in
                 guard session.isActive, self?.started == true else { return }
                 self?.handleEvent(frame: frame, session: session)
             }
@@ -122,6 +122,7 @@ final class BiliBiliUpnpDMR: NSObject {
             return HttpResponse.internalServerError(nil)
         }
 
+        #if DEBUG
         httpServer["/debug/log"] = {
             req in
             if let path = Logger.latestLogPath(),
@@ -131,6 +132,7 @@ final class BiliBiliUpnpDMR: NSObject {
             }
             return HttpResponse.internalServerError(nil)
         }
+        #endif
         startIfNeed()
     }
 

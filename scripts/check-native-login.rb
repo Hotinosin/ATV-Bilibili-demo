@@ -16,7 +16,7 @@ swift = <<~SWIFT
   }
   @MainActor final class AccountManager {
       static let shared = AccountManager()
-      func registerAccount(token: String, cookies: String, _ callback: (Bool) -> Void) { callback(false) }
+      func registerAccount(token: String, cookies: String, isCurrent: () -> Bool, _ callback: (Result<Bool, NSError>) -> Void) { callback(.success(false)) }
   }
   @MainActor final class AppDelegate: NSObject, UIApplicationDelegate {
       static let shared = AppDelegate()
@@ -44,8 +44,7 @@ swift = <<~SWIFT
 SWIFT
 sdk, status = Open3.capture2e('xcrun', '--sdk', 'appletvsimulator', '--show-sdk-path')
 abort sdk unless status.success?
-products = '/tmp/atv-performance-release/Build/Products/Debug-appletvsimulator'
-products = '/tmp/atv-performance-release/Build/Products/Release-appletvsimulator' unless File.exist?("#{products}/SnapKit.o")
+products = ENV.fetch('ATV_BUILD_PRODUCTS', '/tmp/atv-performance-release/Build/Products/Release-appletvsimulator')
 Dir.mktmpdir('atv-login-') do |dir|
   app = "#{dir}/LoginProbe.app"
   Dir.mkdir(app)

@@ -137,14 +137,27 @@ class LoginViewController: UIViewController {
             case .waiting:
                 break
             case let .success(token, cookies):
-                AccountManager.shared.registerAccount(token: token, cookies: cookies) { [weak self] _ in
+                AccountManager.shared.registerAccount(token: token, cookies: cookies, isCurrent: { [weak self] in
+                    self?.validationGeneration == generation
+                }) { [weak self] result in
                     guard let self, self.validationGeneration == generation else { return }
-                    self.didValidationSuccess()
+                    switch result {
+                    case .success: self.didValidationSuccess()
+                    case let .failure(error):
+                        self.stopValidationTimer()
+                        self.showLoginFailure(error)
+                    }
                 }
             case .fail:
                 break
             }
         }
+    }
+
+    private func showLoginFailure(_ error: Error) {
+        let alert = UIAlertController(title: "登录失败", message: error.localizedDescription, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "重试", style: .default) { [weak self] _ in self?.initValidation() })
+        present(alert, animated: true)
     }
 
     private func setupUI() {

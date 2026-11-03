@@ -6,7 +6,15 @@ final class SeasonSelectionState: ObservableObject {
     @Published var selected: String?
 
     func update(_ seasons: [BangumiInfo.Season], selected: Int) {
-        choices = seasons.sorted { $0.season_id > $1.season_id }.map { HorizontalChoice(id: String($0.season_id), title: $0.season_title ?? "季 \($0.season_id)") }
+        func number(_ season: BangumiInfo.Season) -> Int {
+            let title = season.season_title ?? ""
+            guard let range = title.range(of: #"(?:第\s*\d+\s*季|Season\s+\d+)"#, options: [.regularExpression, .caseInsensitive]) else { return 0 }
+            return Int(title[range].filter(\.isNumber)) ?? 0
+        }
+        choices = seasons.sorted {
+            let left = number($0), right = number($1)
+            return left == right ? $0.season_id > $1.season_id : left > right
+        }.map { HorizontalChoice(id: String($0.season_id), title: $0.season_title ?? "季 \($0.season_id)") }
         self.selected = String(selected)
     }
 }

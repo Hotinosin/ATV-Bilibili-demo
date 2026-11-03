@@ -61,6 +61,106 @@ actor PlayContextCache {
     private var inFlightTasks = [PlayContextEntryKey: InFlightEntry]()
     private var accessOrder = [PlayContextEntryKey]()
     private var isPreloading = false
+    private var expiresAt = [PlayContextEntryKey: Date]()
+    private var details = [Int: (VideoDetail, Date)]()
+    private var detailTasks = [Int: (UUID, Task<VideoDetail, Error>)]()
+    private var playerInfos = [String: (PlayerInfo, Date)]()
+    private var playerInfoTasks = [String: (UUID, Task<PlayerInfo, Error>)]()
+    private var accountMID = AccountManager.currentToken?.mid
+    private var preferredCodec = Settings.videoCodecPreference
+    private var disablesAV1 = Settings.disableAV1
+    private var generation = 0
+
+    func cancelAll() {
+        generation += 1
+        inFlightTasks.values.forEach { $0.task.cancel() }
+        detailTasks.values.forEach { $0.1.cancel() }
+        playerInfoTasks.values.forEach { $0.1.cancel() }
+        inFlightTasks.removeAll()
+        detailTasks.removeAll()
+        playerInfoTasks.removeAll()
+        playerInfos.removeAll()
+        entries.removeAll()
+        details.removeAll()
+        expiresAt.removeAll()
+        accessOrder.removeAll()
+    }
+
+    private func validateSession() {
+        let mid = AccountManager.currentToken?.mid
+        let codec = Settings.videoCodecPreference
+        if mid != accountMID || codec != preferredCodec || disablesAV1 != Settings.disableAV1 {
+            cancelAll()
+            accountMID = mid
+            preferredCodec = codec
+            disablesAV1 = Settings.disableAV1
+        }
+    }
+
+    func detail(aid: Int) async throws -> VideoDetail {
+        validateSession()
+        try Task.checkCancellation()
+        let version = generation
+        if let (detail, expiry) = details[aid], expiry > Date() { return detail }
+        details[aid] = nil
+        let token: UUID
+        let task: Task<VideoDetail, Error>
+        if let pending = detailTasks[aid] {
+            (token, task) = pending
+        } else {
+            token = UUID()
+            task = Task { try await WebRequest.requestDetailVideo(aid: aid) }
+            detailTasks[aid] = (token, task)
+        }
+        do {
+            let result = try await task.value
+            validateSession()
+            guard version == generation else { throw CancellationError() }
+            if detailTasks[aid]?.0 == token {
+                detailTasks[aid] = nil
+                if details.count >= maxEntries { details.removeAll() }
+                details[aid] = (result, Date().addingTimeInterval(60))
+            }
+            try Task.checkCancellation()
+            return result
+        } catch {
+            if detailTasks[aid]?.0 == token { detailTasks[aid] = nil }
+            throw error
+        }
+    }
+
+    func playerInfo(aid: Int, cid: Int) async throws -> PlayerInfo {
+        validateSession()
+        try Task.checkCancellation()
+        let version = generation
+        let key = "\(aid).\(cid)"
+        if let (info, expiry) = playerInfos[key], expiry > Date() { return info }
+        playerInfos[key] = nil
+        let token: UUID
+        let task: Task<PlayerInfo, Error>
+        if let pending = playerInfoTasks[key] {
+            (token, task) = pending
+        } else {
+            token = UUID()
+            task = Task { try await WebRequest.requestPlayerInfo(aid: aid, cid: cid) }
+            playerInfoTasks[key] = (token, task)
+        }
+        do {
+            let result = try await task.value
+            validateSession()
+            guard version == generation else { throw CancellationError() }
+            if playerInfoTasks[key]?.0 == token {
+                playerInfoTasks[key] = nil
+                if playerInfos.count >= maxEntries { playerInfos.removeAll() }
+                playerInfos[key] = (result, Date().addingTimeInterval(60))
+            }
+            try Task.checkCancellation()
+            return result
+        } catch {
+            if playerInfoTasks[key]?.0 == token { playerInfoTasks[key] = nil }
+            throw error
+        }
+    }
 
     func preload(playInfo: PlayInfo, mode: PlayContextMode) async {
         guard !Task.isCancelled, !isPreloading else { return }
@@ -70,13 +170,23 @@ actor PlayContextCache {
     }
 
     func context(for playInfo: PlayInfo, mode: PlayContextMode) async throws -> PlayContextSnapshot {
+        validateSession()
+        try Task.checkCancellation()
+        let version = generation
         let resolvedPlayInfo = try await PlayInfoResolver.resolve(playInfo)
+        try Task.checkCancellation()
+        guard version == generation else { throw CancellationError() }
         let entryKey = PlayContextEntryKey(contextKey: resolvedPlayInfo.contextKey, mode: mode)
+        if let expiry = expiresAt[entryKey], expiry <= Date() {
+            entries[entryKey] = nil
+            expiresAt[entryKey] = nil
+        }
 
         if var cached = entries[entryKey] {
             touch(entryKey)
             if mode.includeDetail, cached.detail == nil {
-                cached.detail = try? await WebRequest.requestDetailVideo(aid: resolvedPlayInfo.aid)
+                cached.detail = try? await detail(aid: resolvedPlayInfo.aid)
+                guard version == generation, !Task.isCancelled else { throw CancellationError() }
                 entries[entryKey] = cached
             }
             return cached
@@ -84,9 +194,11 @@ actor PlayContextCache {
 
         if let entry = inFlightTasks[entryKey] {
             var snapshot = try await entry.task.value
+            guard version == generation, !Task.isCancelled else { throw CancellationError() }
             touch(entryKey)
             if mode.includeDetail, snapshot.detail == nil {
-                snapshot.detail = try? await WebRequest.requestDetailVideo(aid: resolvedPlayInfo.aid)
+                snapshot.detail = try? await detail(aid: resolvedPlayInfo.aid)
+                guard version == generation, !Task.isCancelled else { throw CancellationError() }
                 entries[entryKey] = snapshot
             }
             return snapshot
@@ -95,8 +207,8 @@ actor PlayContextCache {
         let token = UUID()
         let task = Task<PlayContextSnapshot, Error> {
             try Task.checkCancellation()
-            async let playerInfoReq = try? WebRequest.requestPlayerInfo(aid: resolvedPlayInfo.aid, cid: resolvedPlayInfo.cid ?? 0)
-            async let detailReq = mode.includeDetail ? (try? WebRequest.requestDetailVideo(aid: resolvedPlayInfo.aid)) : nil
+            async let playerInfoReq = try? self.playerInfo(aid: resolvedPlayInfo.aid, cid: resolvedPlayInfo.cid ?? 0)
+            async let detailReq = mode.includeDetail ? (try? self.detail(aid: resolvedPlayInfo.aid)) : nil
 
             let playURLInfo: VideoPlayURLInfo
             if resolvedPlayInfo.isBangumi {
@@ -138,6 +250,7 @@ actor PlayContextCache {
             inFlightTasks[key] = nil
         }
         entries = entries.filter { entryKeysToKeep.contains($0.key) }
+        expiresAt = expiresAt.filter { entryKeysToKeep.contains($0.key) }
         accessOrder.removeAll { !entryKeysToKeep.contains($0) }
     }
 
@@ -149,6 +262,7 @@ actor PlayContextCache {
             }
             inFlightTasks[key] = nil
             entries[key] = snapshot
+            expiresAt[key] = Date().addingTimeInterval(60)
             touch(key)
             trimToMaxEntryCount()
             return snapshot
@@ -172,6 +286,7 @@ actor PlayContextCache {
             removableKeys.removeFirst()
             accessOrder.removeAll { $0 == key }
             entries[key] = nil
+            expiresAt[key] = nil
         }
     }
 }

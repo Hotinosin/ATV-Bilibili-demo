@@ -37,7 +37,7 @@ swift = <<~SWIFT
       var isPreloading = false
       let gate = Gate()
       #{methods[0]}
-      func preparedMedia(for info: PlayInfo) async throws -> Int {
+      func preparedMedia(for info: PlayInfo, warmSegments: Bool = false) async throws -> Int {
           if info.aid == 5 { throw NSError(domain: "test", code: 5) }
           return await gate.load(info.aid)
       }

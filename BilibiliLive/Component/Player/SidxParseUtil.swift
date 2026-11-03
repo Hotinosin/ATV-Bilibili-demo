@@ -1,10 +1,3 @@
-//
-//  SidxParseUtil.swift
-//  BilibiliLive
-//
-//  Created by yicheng on 2022/11/13.
-//
-
 import Foundation
 
 enum SidxParseUtil {
@@ -24,132 +17,72 @@ enum SidxParseUtil {
         }
 
         func maxSegmentDuration() -> Int? {
-            if let duration = segments.map({ Double($0.duration) / Double(timescale) }).max() {
-                return Int(duration + 1)
-            }
-            return nil
+            guard timescale > 0,
+                  let duration = segments.map({ Double($0.duration) / Double(timescale) }).max() else { return nil }
+            return Int(duration + 1)
+        }
+    }
+
+    private struct Reader {
+        let bytes: [UInt8]
+        var offset = 0
+
+        mutating func read(_ count: Int) -> UInt64? {
+            guard count <= bytes.count - offset else { return nil }
+            var value: UInt64 = 0
+            for byte in bytes[offset..<offset + count] { value = (value << 8) | UInt64(byte) }
+            offset += count
+            return value
         }
     }
 
     static func processIndexData(data: Data) -> Sidx? {
-        var offset: UInt64 = 0
-        var typeString = ""
-        var sidx: Sidx?
-        while offset < data.count - 8 {
-            var size = UInt64(data.getUint32(offset: &offset))
-            let typeArr = data.getUint32(offset: &offset).toUInt8s
-            typeString = String(bytes: typeArr, encoding: .utf8)!
-            switch typeString {
-            case "sidx":
-                if size == 1 {
-                    size = data.getValue(type: UInt64.self, offset: &offset)
-                }
-                // size includes the 8-byte header (4 size + 4 type)
-                let boxDataSize = Int(size) - 8
-                let endIndex = Int(offset) + boxDataSize
-
-                guard endIndex <= data.count else {
-                    return nil
-                }
-
-                sidx = processSIDX(data: Data(data[Int(offset)..<endIndex]))
-                offset += UInt64(boxDataSize)
-            default:
-                if size == 1 {
-                    size = data.getValue(type: UInt64.self, offset: &offset)
-                }
-                offset += (size - 8)
+        var reader = Reader(bytes: Array(data))
+        var result: Sidx?
+        while reader.offset < reader.bytes.count {
+            let start = reader.offset
+            guard var size = reader.read(4), let type = reader.read(4) else { return nil }
+            if size == 1 {
+                guard let extended = reader.read(8) else { return nil }
+                size = extended
+            } else if size == 0 {
+                size = UInt64(reader.bytes.count - start)
             }
-        }
-        return sidx
-    }
-
-    private static func processSIDX(data: Data) -> Sidx {
-        var offset: UInt64 = 0
-        let version = data.getUint8(offset: &offset)
-        _ = data.getUint8(offset: &offset) // none
-        _ = data.getUint8(offset: &offset) // none
-        _ = data.getUint8(offset: &offset) // none
-        _ = data.getUint32(offset: &offset) // refID
-        let timescale = data.getUint32(offset: &offset)
-
-        // version 0: 32-bit, version 1: 64-bit
-        let earliest_presentation_time: UInt64
-        let first_offset: UInt64
-        if version == 0 {
-            earliest_presentation_time = UInt64(data.getUint32(offset: &offset))
-            first_offset = UInt64(data.getUint32(offset: &offset))
-        } else {
-            earliest_presentation_time = data.getValue(type: UInt64.self, offset: &offset).bigEndian
-            first_offset = data.getValue(type: UInt64.self, offset: &offset).bigEndian
-        }
-
-        _ = data.getValue(type: UInt16.self, offset: &offset).bigEndian // reversed
-        let reference_count = data.getValue(type: UInt16.self, offset: &offset).bigEndian
-
-        var infos = [Sidx.SegmentInfo]()
-        for _ in 0..<reference_count {
-            var code = data.getUint32(offset: &offset)
-            let reference_type = (code >> 31) & 1
-            let referenced_size = (code & 0x7fffffff)
-            let duration = data.getUint32(offset: &offset)
-
-            code = data.getUint32(offset: &offset)
-            let starts_with_SAP = (code >> 31) & 1
-            let sap_type = (code >> 29) & 7
-            let sap_delta_time = (code & 0x0fffffff)
-            let info = Sidx.SegmentInfo(type: Int(reference_type), size: Int(referenced_size), duration: Int(duration), sap: Int(starts_with_SAP), sap_type: Int(sap_type), sap_delta: Int(sap_delta_time))
-            infos.append(info)
-        }
-
-        return Sidx(timescale: Int(timescale), firstOffset: Int(first_offset), earliestPresentationTime: Int(earliest_presentation_time), segments: infos)
-    }
-}
-
-extension Data {
-    func getUint32(offset: inout UInt64) -> UInt32 {
-        getValue(type: UInt32.self, offset: &offset).bigEndian
-    }
-
-    func getUint8(offset: inout UInt64) -> UInt8 {
-        getValue(type: UInt8.self, offset: &offset).bigEndian
-    }
-
-    func getValue<T>(type: T.Type, offset: inout UInt64) -> T {
-        let size = UInt64(MemoryLayout<T>.size)
-        defer {
-            offset += size
-        }
-        return Data(self[offset..<size + offset]).withUnsafeBytes({ $0.load(as: T.self) })
-    }
-}
-
-protocol UIntToUInt8sConvertable {
-    var toUInt8s: [UInt8] { get }
-}
-
-extension UIntToUInt8sConvertable {
-    func toUInt8Arr<T>(endian: T, count: Int) -> [UInt8] {
-        var _endian = endian
-        let UInt8Ptr = withUnsafePointer(to: &_endian) {
-            $0.withMemoryRebound(to: UInt8.self, capacity: count) {
-                UnsafeBufferPointer(start: $0, count: count)
+            let headerSize = reader.offset - start
+            guard size >= UInt64(headerSize), size <= UInt64(reader.bytes.count - start) else { return nil }
+            let end = start + Int(size)
+            if type == 0x73696478 {
+                guard let index = processSIDX(bytes: Array(reader.bytes[reader.offset..<end])) else { return nil }
+                result = index
             }
+            reader.offset = end
         }
-        return [UInt8](UInt8Ptr)
+        return result
     }
-}
 
-extension UInt32: UIntToUInt8sConvertable {
-    var toUInt8s: [UInt8] {
-        return toUInt8Arr(endian: bigEndian,
-                          count: MemoryLayout<UInt32>.size)
-    }
-}
-
-extension UInt64: UIntToUInt8sConvertable {
-    var toUInt8s: [UInt8] {
-        return toUInt8Arr(endian: bigEndian,
-                          count: MemoryLayout<UInt64>.size)
+    private static func processSIDX(bytes: [UInt8]) -> Sidx? {
+        var reader = Reader(bytes: bytes)
+        guard let version = reader.read(1), version <= 1,
+              reader.read(3) != nil, reader.read(4) != nil,
+              let scale = reader.read(4), scale > 0,
+              let earliest = reader.read(version == 0 ? 4 : 8), let earliestTime = Int(exactly: earliest),
+              let first = reader.read(version == 0 ? 4 : 8), let firstOffset = Int(exactly: first),
+              reader.read(2) != nil, let count = reader.read(2), count > 0,
+              count <= UInt64((bytes.count - reader.offset) / 12) else { return nil }
+        var segments: [Sidx.SegmentInfo] = []
+        var totalSize = firstOffset
+        for _ in 0..<count {
+            guard let reference = reader.read(4), reference >> 31 == 0,
+                  let duration = reader.read(4), duration > 0,
+                  let sap = reader.read(4) else { return nil }
+            let size = Int(reference & 0x7fffffff)
+            guard size > 0, size <= Int.max - totalSize else { return nil }
+            totalSize += size
+            segments.append(.init(type: 0, size: size, duration: Int(duration),
+                                  sap: Int(sap >> 31), sap_type: Int((sap >> 28) & 7),
+                                  sap_delta: Int(sap & 0x0fffffff)))
+        }
+        return Sidx(timescale: Int(scale), firstOffset: firstOffset,
+                    earliestPresentationTime: earliestTime, segments: segments)
     }
 }

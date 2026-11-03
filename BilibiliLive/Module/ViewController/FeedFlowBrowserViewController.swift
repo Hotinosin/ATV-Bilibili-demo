@@ -5,7 +5,9 @@
 //  Created by OpenAI on 2026/4/6.
 //
 
+import AVFoundation
 import SnapKit
+import SwiftUI
 import UIKit
 
 class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol {
@@ -16,6 +18,7 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
     private var focusedIndex = 0
     private var isLoading = false
     private var previewTask: Task<Void, Never>?
+    private var previewTimeoutTask: Task<Void, Never>?
     private var playbackWarmupTask: Task<Void, Never>?
     private var dataLoadTask: Task<Void, Never>?
     private var loadMoreTask: Task<[FeedFlowItem], Error>?
@@ -29,95 +32,20 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
     private var lastReloadDate = Date.distantPast
 
     private var previewController: VideoPlayerViewController?
+    private var progressObserver: (player: AVPlayer, token: Any)?
 
-    private lazy var listCollectionView: UICollectionView = {
-        let layout = UICollectionViewCompositionalLayout { _, _ in
-            let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(132))
-            let item = NSCollectionLayoutItem(layoutSize: itemSize)
-            let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(132))
-            let group = NSCollectionLayoutGroup.vertical(layoutSize: groupSize, subitems: [item])
-            let section = NSCollectionLayoutSection(group: group)
-            section.interGroupSpacing = 16
-            section.contentInsets = NSDirectionalEdgeInsets(top: 24, leading: 0, bottom: 24, trailing: 20)
-            return section
-        }
-        let collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
-        collectionView.backgroundColor = .clear
-        collectionView.remembersLastFocusedIndexPath = false
-        collectionView.dataSource = self
-        collectionView.delegate = self
-        collectionView.clipsToBounds = false
-        collectionView.allowsSelection = true
-        collectionView.register(FeedFlowListCell.self, forCellWithReuseIdentifier: FeedFlowListCell.reuseID)
-        return collectionView
-    }()
+    private let displayState = FeedFlowDisplayState()
+    private var screenHost: UIHostingController<FeedFlowScreen>?
+    private var listHasFocus = false
+    private var shouldRestoreListFocus = false
+    private var scheduledPreviewIdentity: String?
 
     private let previewHostView: UIView = {
         let view = UIView()
         view.backgroundColor = .black
         view.clipsToBounds = true
-        return view
-    }()
-
-    private let previewPlaceholderView: UIImageView = {
-        let iv = UIImageView()
-        iv.contentMode = .scaleAspectFill
-        iv.clipsToBounds = true
-        return iv
-    }()
-
-    private let previewLoadingView = UIActivityIndicatorView(style: .large)
-
-    private let leftGradientScrimView: UIView = {
-        let view = UIView()
         view.isUserInteractionEnabled = false
         return view
-    }()
-
-    private let bottomGradientScrimView: UIView = {
-        let view = UIView()
-        view.isUserInteractionEnabled = false
-        return view
-    }()
-
-    private let infoOverlayView: UIView = {
-        let view = UIView()
-        view.isUserInteractionEnabled = false
-        return view
-    }()
-
-    private let previewTitleLabel: UILabel = {
-        let label = UILabel()
-        label.font = .systemFont(ofSize: 44, weight: .bold)
-        label.textColor = .white
-        label.numberOfLines = 2
-        return label
-    }()
-
-    private let previewMetaLabel: UILabel = {
-        let label = UILabel()
-        label.font = .systemFont(ofSize: 28, weight: .medium)
-        label.textColor = UIColor.white.withAlphaComponent(0.85)
-        label.numberOfLines = 1
-        return label
-    }()
-
-    private let previewHintLabel: UILabel = {
-        let label = UILabel()
-        label.font = .systemFont(ofSize: 24, weight: .medium)
-        label.textColor = UIColor.white.withAlphaComponent(0.72)
-        label.numberOfLines = 2
-        return label
-    }()
-
-    private let emptyStateLabel: UILabel = {
-        let label = UILabel()
-        label.font = .systemFont(ofSize: 30, weight: .medium)
-        label.textColor = UIColor.white.withAlphaComponent(0.72)
-        label.numberOfLines = 2
-        label.textAlignment = .center
-        label.isHidden = true
-        return label
     }()
 
     init(dataSource: FeedFlowDataSource) {
@@ -131,7 +59,7 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
     }
 
     override var preferredFocusEnvironments: [UIFocusEnvironment] {
-        [listCollectionView]
+        screenHost.map { [$0.view] } ?? super.preferredFocusEnvironments
     }
 
     override func viewDidLoad() {
@@ -155,11 +83,26 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
     }
 
     isolated deinit {
+        if let progressObserver { progressObserver.player.removeTimeObserver(progressObserver.token) }
         NotificationCenter.default.removeObserver(self)
         previewTask?.cancel()
+        previewTimeoutTask?.cancel()
         playbackWarmupTask?.cancel()
         dataLoadTask?.cancel()
         loadMoreTask?.cancel()
+        let cache = playContextCache
+        let media = mediaWarmupManager
+        Task { await media.cancelAll(); await cache.cancelAll() }
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        playbackWarmupTask?.cancel()
+        playbackWarmupTask = nil
+        Task { [mediaWarmupManager, playContextCache] in
+            await mediaWarmupManager.cancelAll()
+            await playContextCache.cancelAll()
+        }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -171,6 +114,7 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        listHasFocus = false
         suspendPreview(cancelWarmups: !isPresentingFeedFlow)
     }
 
@@ -194,6 +138,7 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
     }
 
     func reloadData() {
+        shouldRestoreListFocus = shouldRestoreListFocus || listHasFocus
         loadGeneration += 1
         let generation = loadGeneration
         dataLoadTask?.cancel()
@@ -208,12 +153,11 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
         focusedIndex = 0
         lastPlayedItemIdentity = nil
         configureSequenceProvider(with: [])
-        listCollectionView.reloadData()
-        emptyStateLabel.isHidden = true
-        previewHintLabel.text = dataSource.defaultPreviewHintText
-
-        previewHintLabel.text = dataSource.loadingHintText
-        previewLoadingView.startAnimating()
+        displayState.items = []
+        displayState.selectedIdentity = nil
+        displayState.message = nil
+        displayState.previewHint = dataSource.loadingHintText
+        displayState.isLoading = true
         dataLoadTask = Task { [weak self] in
             await self?.refreshFromStart(generation: generation)
         }
@@ -253,10 +197,9 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
             await playContextCache.trim(keeping: sequenceProvider.neighborItems(radius: 2))
         } catch {
             guard !Task.isCancelled, generation == loadGeneration else { return }
-            previewLoadingView.stopAnimating()
-            emptyStateLabel.text = dataSource.loadFailureText
-            emptyStateLabel.isHidden = false
-            previewHintLabel.text = "\(error)"
+            displayState.isLoading = false
+            displayState.message = dataSource.loadFailureText
+            displayState.previewHint = "\(error)"
         }
     }
 
@@ -283,10 +226,9 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
         } catch {
             guard !Task.isCancelled, generation == loadGeneration else { return }
             if items.isEmpty {
-                previewLoadingView.stopAnimating()
-                emptyStateLabel.text = dataSource.loadFailureText
-                emptyStateLabel.isHidden = false
-                previewHintLabel.text = "\(error)"
+                displayState.isLoading = false
+                displayState.message = dataSource.loadFailureText
+                displayState.previewHint = "\(error)"
             }
         }
     }
@@ -295,18 +237,17 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
     private func applyFreshItems(_ refreshedItems: [FeedFlowItem]) {
         items = refreshedItems
         configureSequenceProvider(with: items)
-        previewLoadingView.stopAnimating()
-        emptyStateLabel.isHidden = true
-        listCollectionView.reloadData()
+        displayState.isLoading = false
+        displayState.message = nil
+        displayState.items = items
         syncSelectionFromSequenceProvider()
     }
 
     @MainActor
     private func restoreEmptyState() {
-        previewLoadingView.stopAnimating()
-        emptyStateLabel.text = dataSource.emptyStateText
-        emptyStateLabel.isHidden = false
-        previewHintLabel.text = dataSource.emptyHintText
+        displayState.isLoading = false
+        displayState.message = dataSource.emptyStateText
+        displayState.previewHint = dataSource.emptyHintText
     }
 
     @MainActor
@@ -316,125 +257,54 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
         let deduped = appended.filter { seen.insert($0.identityKey).inserted }
         guard !deduped.isEmpty else { return }
 
-        let start = items.count
         items.append(contentsOf: deduped)
         sequenceProvider.append(deduped.map(\.playInfo))
-        let indexPaths = (start..<(start + deduped.count)).map { IndexPath(item: $0, section: 0) }
-        guard listCollectionView.numberOfItems(inSection: 0) == start else {
-            listCollectionView.reloadData()
-            return
-        }
-        listCollectionView.performBatchUpdates {
-            listCollectionView.insertItems(at: indexPaths)
-        }
+        displayState.items = items
     }
 
     private func setupUI() {
         view.addSubview(previewHostView)
-        previewHostView.addSubview(previewPlaceholderView)
-        view.addSubview(previewLoadingView)
-
         previewHostView.snp.makeConstraints { make in
             make.edges.equalToSuperview()
         }
 
-        previewPlaceholderView.snp.makeConstraints { make in
+        let host = UIHostingController(rootView: FeedFlowScreen(
+            state: displayState,
+            onSelect: { [weak self] in self?.selectItem(identity: $0) },
+            onFocus: { [weak self] in self?.focusItem(identity: $0) },
+            onItemAppeared: { [weak self] in self?.itemAppeared(identity: $0) },
+            onTopTabs: { [weak self] in
+                guard let self, self.view.window != nil, self.presentedViewController == nil else { return }
+                (self.parent as? SegmentViewController)?.focusTopTabs()
+            },
+            onMenu: { [weak self] in
+                guard let self, self.view.window != nil, self.presentedViewController == nil else { return }
+                NotificationCenter.default.post(name: EVENT_COLLECTION_TO_SHOW_MENU, object: nil)
+            },
+            onStep: { [weak self] direction in self?.stepPreview(direction: direction) }
+        ))
+        screenHost = host
+        host.safeAreaRegions = []
+        addChild(host)
+        host.view.backgroundColor = .clear
+        host.view.clipsToBounds = false
+        view.addSubview(host.view)
+        host.view.snp.makeConstraints { make in
             make.edges.equalToSuperview()
         }
-
-        previewLoadingView.hidesWhenStopped = true
-        previewLoadingView.snp.makeConstraints { make in
-            make.center.equalToSuperview()
-        }
-
-        view.addSubview(leftGradientScrimView)
-        view.addSubview(bottomGradientScrimView)
-
-        leftGradientScrimView.snp.makeConstraints { make in
-            make.top.leading.bottom.equalToSuperview()
-            make.width.equalToSuperview().multipliedBy(0.5)
-        }
-
-        bottomGradientScrimView.snp.makeConstraints { make in
-            make.leading.trailing.bottom.equalToSuperview()
-            make.height.equalToSuperview().multipliedBy(0.35)
-        }
-
-        view.addSubview(listCollectionView)
-
-        listCollectionView.snp.makeConstraints { make in
-            make.top.equalTo(view.safeAreaLayoutGuide.snp.top).offset(170)
-            make.leading.equalToSuperview().offset(108)
-            make.bottom.equalTo(view.safeAreaLayoutGuide.snp.bottom).offset(-24)
-            make.width.equalTo(470)
-        }
-
-        view.addSubview(infoOverlayView)
-        infoOverlayView.addSubview(previewTitleLabel)
-        infoOverlayView.addSubview(previewMetaLabel)
-        infoOverlayView.addSubview(previewHintLabel)
-
-        infoOverlayView.snp.makeConstraints { make in
-            make.trailing.equalToSuperview().offset(-60)
-            make.bottom.equalTo(view.safeAreaLayoutGuide.snp.bottom).offset(-40)
-            make.width.equalTo(500)
-        }
-
-        previewTitleLabel.snp.makeConstraints { make in
-            make.top.leading.trailing.equalToSuperview()
-        }
-
-        previewMetaLabel.snp.makeConstraints { make in
-            make.top.equalTo(previewTitleLabel.snp.bottom).offset(10)
-            make.leading.trailing.equalToSuperview()
-        }
-
-        previewHintLabel.snp.makeConstraints { make in
-            make.top.equalTo(previewMetaLabel.snp.bottom).offset(8)
-            make.leading.trailing.bottom.equalToSuperview()
-        }
-
-        view.addSubview(emptyStateLabel)
-        emptyStateLabel.snp.makeConstraints { make in
-            make.center.equalToSuperview()
-            make.leading.trailing.equalToSuperview().inset(60)
-        }
+        host.didMove(toParent: self)
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        installGradientLayers()
-    }
-
-    private func installGradientLayers() {
-        if leftGradientScrimView.layer.sublayers?.first(where: { $0 is CAGradientLayer }) == nil {
-            let leftGradient = CAGradientLayer()
-            leftGradient.colors = [UIColor.black.withAlphaComponent(0.35).cgColor,
-                                   UIColor.black.withAlphaComponent(0.0).cgColor]
-            leftGradient.startPoint = CGPoint(x: 0, y: 0.5)
-            leftGradient.endPoint = CGPoint(x: 1, y: 0.5)
-            leftGradientScrimView.layer.insertSublayer(leftGradient, at: 0)
-        }
-        if let leftGradient = leftGradientScrimView.layer.sublayers?.first as? CAGradientLayer {
-            leftGradient.frame = leftGradientScrimView.bounds
-        }
-
-        if bottomGradientScrimView.layer.sublayers?.first(where: { $0 is CAGradientLayer }) == nil {
-            let bottomGradient = CAGradientLayer()
-            bottomGradient.colors = [UIColor.black.withAlphaComponent(0.0).cgColor,
-                                     UIColor.black.withAlphaComponent(0.55).cgColor]
-            bottomGradient.startPoint = CGPoint(x: 0.5, y: 0)
-            bottomGradient.endPoint = CGPoint(x: 0.5, y: 1)
-            bottomGradientScrimView.layer.insertSublayer(bottomGradient, at: 0)
-        }
-        if let bottomGradient = bottomGradientScrimView.layer.sublayers?.first as? CAGradientLayer {
-            bottomGradient.frame = bottomGradientScrimView.bounds
+        if displayState.safeAreaInsets != view.safeAreaInsets {
+            displayState.safeAreaInsets = view.safeAreaInsets
         }
     }
 
     private func restorePreviewPlaceholder(animated: Bool) {
-        let animations = {
-            self.previewPlaceholderView.alpha = 1
+        displayState.showsCover = true
+        let animations: () -> Void = {
             self.previewController?.view.alpha = 0
         }
         if animated {
@@ -445,14 +315,15 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
     }
 
     private func revealPreviewPlaybackStarted(controller: VideoPlayerViewController) {
-        previewLoadingView.stopAnimating()
+        displayState.isLoading = false
+        displayState.showsCover = false
         UIView.animate(withDuration: 0.3, delay: 0, options: .curveEaseInOut) {
             controller.view.alpha = 1
-            self.previewPlaceholderView.alpha = 0
         }
     }
 
     private func schedulePreview(for item: FeedFlowItem) {
+        scheduledPreviewIdentity = item.identityKey
         previewTask?.cancel()
         playbackWarmupTask?.cancel()
         Task { [mediaWarmupManager] in
@@ -461,18 +332,11 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
         removePreviewController()
         restorePreviewPlaceholder(animated: false)
         updatePreviewTexts(with: item)
-        previewLoadingView.startAnimating()
-        emptyStateLabel.isHidden = true
+        displayState.isLoading = true
+        displayState.message = nil
         previewTask = Task { [weak self] in
             guard let self else { return }
             try? await Task.sleep(nanoseconds: preloadDelayNs)
-            guard !Task.isCancelled else { return }
-            await playContextCache.preload(playInfo: item.playInfo, mode: .preview)
-            let neighboringItems = self.neighborPlayInfos(around: self.focusedIndex)
-            for neighbor in neighboringItems {
-                await playContextCache.preload(playInfo: neighbor, mode: .preview)
-            }
-            await playContextCache.trim(keeping: neighboringItems)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard !Task.isCancelled,
@@ -485,6 +349,13 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
                 else { return }
                 self.installPreviewController(for: item)
             }
+            guard !Task.isCancelled else { return }
+            let neighboringItems = self.neighborPlayInfos(around: self.focusedIndex)
+            for neighbor in neighboringItems {
+                guard !Task.isCancelled else { return }
+                await playContextCache.preload(playInfo: neighbor, mode: .preview)
+            }
+            await playContextCache.trim(keeping: neighboringItems + [item.playInfo])
         }
     }
 
@@ -496,17 +367,36 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
                                                    previewMuted: false)
         controller.onLoadFailure = { [weak self, weak controller] _ in
             guard let self, let controller, self.previewController === controller else { return }
-            self.previewLoadingView.stopAnimating()
-            self.previewHintLabel.text = "预览加载失败，按确认键可直接进入播放"
+            self.previewTimeoutTask?.cancel()
+            self.displayState.isLoading = false
+            self.displayState.previewHint = "预览加载失败，按确认键可直接进入播放"
+            self.displayState.message = self.displayState.previewHint
             self.restorePreviewPlaceholder(animated: false)
         }
         controller.onPlaybackStarted = { [weak self, weak controller] in
             guard let self, let controller, self.previewController === controller else { return }
+            self.previewTimeoutTask?.cancel()
             self.revealPreviewPlaybackStarted(controller: controller)
+            if let observer = self.progressObserver { observer.player.removeTimeObserver(observer.token) }
+            self.progressObserver = nil
+            if let player = controller.playerVC.player {
+                let token = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self, weak controller, weak player] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, let controller, let player, self.previewController === controller,
+                              controller.playerVC.player === player else { return }
+                        self.updatePreviewProgress(player: player)
+                    }
+                }
+                self.progressObserver = (player, token)
+            }
             self.playbackWarmupTask?.cancel()
             self.playbackWarmupTask = Task { [weak self] in
                 await self?.warmupPlaybackMedia(for: item)
             }
+        }
+        controller.onPlaybackEnded = { [weak self, weak controller] in
+            guard let self, let controller, self.previewController === controller else { return }
+            self.stepPreview(direction: 1)
         }
         addChild(controller)
         controller.view.alpha = 0
@@ -517,10 +407,36 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
         controller.didMove(toParent: self)
         controller.view.isUserInteractionEnabled = false
         previewController = controller
+        previewTimeoutTask = Task { [weak self, weak controller] in
+            do { try await Task.sleep(for: .seconds(25)) } catch { return }
+            guard let self, let controller, self.previewController === controller,
+                  self.displayState.isLoading else { return }
+            self.displayState.isLoading = false
+            self.displayState.previewHint = "预览加载超时，按确认键重试播放，或切换其他视频"
+            self.displayState.message = self.displayState.previewHint
+            self.removePreviewController()
+            self.restorePreviewPlaceholder(animated: false)
+        }
+    }
+
+    private func updatePreviewProgress(player: AVPlayer) {
+        let elapsed = player.currentTime().seconds
+        let duration = player.currentItem?.duration.seconds ?? 0
+        guard elapsed.isFinite, duration.isFinite, duration > 0 else {
+            displayState.playbackProgress = 0
+            return
+        }
+        displayState.playbackProgress = min(1, max(0, elapsed / duration))
     }
 
     private func removePreviewController() {
+        if let progressObserver { progressObserver.player.removeTimeObserver(progressObserver.token) }
+        progressObserver = nil
+        displayState.playbackProgress = 0
+        previewTimeoutTask?.cancel()
+        previewTimeoutTask = nil
         previewController?.onPlaybackStarted = nil
+        previewController?.onPlaybackEnded = nil
         previewController?.onLoadFailure = nil
         previewController?.stopPlayback()
         previewController?.willMove(toParent: nil)
@@ -530,35 +446,29 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
     }
 
     private func suspendPreview(cancelWarmups: Bool = true) {
+        scheduledPreviewIdentity = nil
         previewTask?.cancel()
         previewTask = nil
-        previewLoadingView.stopAnimating()
+        displayState.isLoading = false
         removePreviewController()
         restorePreviewPlaceholder(animated: false)
         if cancelWarmups {
             playbackWarmupTask?.cancel()
             playbackWarmupTask = nil
-            Task { [mediaWarmupManager] in
+            Task { [mediaWarmupManager, playContextCache] in
                 await mediaWarmupManager.cancelAll()
+                await playContextCache.cancelAll()
             }
         }
     }
 
     private func updatePreviewTexts(with item: FeedFlowItem) {
-        previewTitleLabel.text = item.title
-        previewMetaLabel.text = item.metaText
-        previewHintLabel.text = item.reasonText?.isEmpty == false
+        displayState.previewTitle = item.title
+        displayState.previewMeta = item.metaText
+        displayState.previewHint = item.reasonText?.isEmpty == false
             ? "\(item.reasonText ?? "") · \(dataSource.defaultPreviewHintText)"
             : dataSource.defaultPreviewHintText
-        if let coverURL = item.coverURL {
-            UIView.transition(with: previewPlaceholderView, duration: 0.25, options: .transitionCrossDissolve) {
-                self.previewPlaceholderView.kf.setImage(with: coverURL)
-            }
-        } else {
-            UIView.transition(with: previewPlaceholderView, duration: 0.25, options: .transitionCrossDissolve) {
-                self.previewPlaceholderView.image = nil
-            }
-        }
+        displayState.coverURL = item.coverURL
     }
 
     private func neighborPlayInfos(around index: Int) -> [PlayInfo] {
@@ -602,21 +512,6 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
         return min(sequenceProvider.currentIndex, items.count - 1)
     }
 
-    private func ensureListCollectionViewIsSynced() {
-        guard listCollectionView.numberOfItems(inSection: 0) != items.count else { return }
-        listCollectionView.reloadData()
-        listCollectionView.layoutIfNeeded()
-    }
-
-    private func refreshVisibleListCells() {
-        listCollectionView.visibleCells.compactMap { $0 as? FeedFlowListCell }.forEach { cell in
-            guard let indexPath = listCollectionView.indexPath(for: cell),
-                  items.indices.contains(indexPath.item)
-            else { return }
-            cell.configure(with: items[indexPath.item], isCurrent: indexPath.item == focusedIndex)
-        }
-    }
-
     private func updateSelectionFromPlayInfo(_ playInfo: PlayInfo) {
         let identityKey = FeedFlowItem.identityKey(for: playInfo)
         lastPlayedItemIdentity = identityKey
@@ -633,17 +528,92 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
 
     private func syncSelectionFromSequenceProvider() {
         guard let targetIndex = resolvedSelectionIndex() else { return }
-        ensureListCollectionViewIsSynced()
-        guard listCollectionView.numberOfItems(inSection: 0) > targetIndex else { return }
         focusedIndex = targetIndex
         sequenceProvider.setCurrentIndex(targetIndex)
-        let targetIndexPath = IndexPath(item: targetIndex, section: 0)
-        listCollectionView.selectItem(at: targetIndexPath, animated: false, scrollPosition: .centeredVertically)
-        listCollectionView.scrollToItem(at: targetIndexPath, at: .centeredVertically, animated: false)
-        refreshVisibleListCells()
+        displayState.selectedIdentity = items[targetIndex].identityKey
+        displayState.scrollRequest += 1
         schedulePreview(for: items[targetIndex])
+        // Publishing a first page must not pull focus away from the parent's tabs.
+        if shouldRestoreListFocus || listHasFocus {
+            requestListFocus()
+        }
+    }
+
+    func requestListFocus() {
+        guard isViewLoaded, view.window != nil, presentedViewController == nil else { return }
+        shouldRestoreListFocus = false
+        displayState.focusRequest += 1
         setNeedsFocusUpdate()
         updateFocusIfNeeded()
+    }
+
+    private func selectItem(identity: String) {
+        guard presentedViewController == nil,
+              let index = items.firstIndex(where: { $0.identityKey == identity }) else { return }
+        enterFlow(at: index)
+    }
+
+    private func stepPreview(direction: Int) {
+        guard let identity = displayState.selectedIdentity,
+              let index = items.firstIndex(where: { $0.identityKey == identity }) else { return }
+        let generation = loadGeneration
+        Task { [weak self] in
+            guard let self else { return }
+            let target = index + direction
+            if target >= items.count {
+                await loadMoreItemsIfNeeded(targetCount: dataSource.trailingPrefetchTargetCount,
+                                            maxSourcePages: dataSource.trailingMaxSourcePages)
+            }
+            guard loadGeneration == generation, displayState.selectedIdentity == identity, items.indices.contains(target),
+                  view.window != nil, presentedViewController == nil else { return }
+            focusItem(identity: items[target].identityKey)
+            listHasFocus = false
+            displayState.scrollRequest += 1
+        }
+    }
+
+    override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
+        if !listHasFocus, let host = screenHost?.view,
+           context.previouslyFocusedView?.isDescendant(of: host) == true,
+           context.nextFocusedView?.isDescendant(of: host) != true,
+           context.focusHeading.contains(.up) || context.focusHeading.contains(.down) {
+            stepPreview(direction: context.focusHeading.contains(.up) ? -1 : 1)
+            return false
+        }
+        return super.shouldUpdateFocus(in: context)
+    }
+
+    private func focusItem(identity: String?) {
+        listHasFocus = identity != nil
+        guard let identity, isViewLoaded, view.window != nil,
+              presentedViewController == nil, !isPresentingFeedFlow,
+              let index = items.firstIndex(where: { $0.identityKey == identity }) else { return }
+        focusedIndex = index
+        displayState.selectedIdentity = identity
+        sequenceProvider.setCurrentIndex(focusedIndex)
+        // Focus restoration/re-rendering of the same row must not restart its dwell timer.
+        if scheduledPreviewIdentity != identity {
+            schedulePreview(for: items[focusedIndex])
+        }
+        if items.count - focusedIndex - 1 < dataSource.trailingPrefetchTargetCount {
+            Task { [weak self] in
+                guard let self else { return }
+                await loadMoreItemsIfNeeded(targetCount: dataSource.trailingPrefetchTargetCount,
+                                            maxSourcePages: dataSource.trailingMaxSourcePages)
+            }
+        }
+    }
+
+    private func itemAppeared(identity: String) {
+        guard isViewLoaded, view.window != nil, presentedViewController == nil,
+              !isPresentingFeedFlow,
+              let index = items.firstIndex(where: { $0.identityKey == identity }),
+              index >= items.count - 4 else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            await loadMoreItemsIfNeeded(targetCount: dataSource.trailingPrefetchTargetCount,
+                                        maxSourcePages: dataSource.trailingMaxSourcePages)
+        }
     }
 
     private func resumePreviewIfNeeded() {
@@ -661,6 +631,7 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
     private func enterFlow(at index: Int) {
         guard items.indices.contains(index) else { return }
         isPresentingFeedFlow = true
+        shouldRestoreListFocus = true
         focusedIndex = index
         sequenceProvider.setCurrentIndex(index)
         lastPlayedItemIdentity = items[index].identityKey
@@ -693,56 +664,5 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
             return nil
         }
         return previewController.currentPlaybackTimeInSeconds()
-    }
-}
-
-extension FeedFlowBrowserViewController: UICollectionViewDataSource {
-    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-        items.count
-    }
-
-    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: FeedFlowListCell.reuseID, for: indexPath) as! FeedFlowListCell
-        cell.configure(with: items[indexPath.item], isCurrent: indexPath.item == focusedIndex)
-        return cell
-    }
-
-    func indexPathForPreferredFocusedView(in collectionView: UICollectionView) -> IndexPath? {
-        guard let targetIndex = resolvedSelectionIndex() else { return nil }
-        return IndexPath(item: targetIndex, section: 0)
-    }
-}
-
-extension FeedFlowBrowserViewController: UICollectionViewDelegate {
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        enterFlow(at: indexPath.item)
-    }
-
-    func collectionView(_ collectionView: UICollectionView,
-                        didUpdateFocusIn context: UICollectionViewFocusUpdateContext,
-                        with coordinator: UIFocusAnimationCoordinator)
-    {
-        guard let nextIndexPath = context.nextFocusedIndexPath,
-              items.indices.contains(nextIndexPath.item)
-        else { return }
-        focusedIndex = nextIndexPath.item
-        collectionView.selectItem(at: nextIndexPath, animated: true, scrollPosition: .centeredVertically)
-        sequenceProvider.setCurrentIndex(focusedIndex)
-        schedulePreview(for: items[focusedIndex])
-        refreshVisibleListCells()
-        if items.count - focusedIndex - 1 < dataSource.trailingPrefetchTargetCount {
-            Task {
-                await loadMoreItemsIfNeeded(targetCount: dataSource.trailingPrefetchTargetCount,
-                                            maxSourcePages: dataSource.trailingMaxSourcePages)
-            }
-        }
-    }
-
-    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        guard indexPath.item >= items.count - 4 else { return }
-        Task {
-            await loadMoreItemsIfNeeded(targetCount: dataSource.trailingPrefetchTargetCount,
-                                        maxSourcePages: dataSource.trailingMaxSourcePages)
-        }
     }
 }

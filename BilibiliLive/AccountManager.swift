@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import SwiftyJSON
 import Synchronization
 
@@ -28,6 +29,9 @@ final class AccountManager {
 
     private var storedAccounts: [Account] = []
     private var activeMID: Int?
+    private var credentialsAvailable = true
+    private var committedAccounts: [Account] = []
+    private var committedMID: Int?
 
     private init() {
         loadFromStorage()
@@ -52,39 +56,47 @@ final class AccountManager {
             persistActiveMID()
         }
         applyActiveAccountCookies()
+        if credentialsAvailable { committedMID = activeMID }
     }
 
     @MainActor
-    func registerAccount(token: LoginToken, cookies: [HTTPCookie], completion: @escaping @MainActor @Sendable (Account) -> Void) {
+    func registerAccount(token: LoginToken, cookies: [HTTPCookie], isCurrent: @escaping @MainActor @Sendable () -> Bool = { true }, completion: @escaping @MainActor @Sendable (Result<Account, RequestError>) -> Void) {
+        guard isCurrent() else { return }
+        guard ensureCredentials() else {
+            completion(.failure(.decodeFail(message: "无法访问安全账号存储，请稍后重试")))
+            return
+        }
         let storedCookies = cookies.map(StoredCookie.init)
-        fetchProfile(using: token) { [weak self] result in
-                guard let self else { return }
+        fetchProfile(using: token, cookies: storedCookies) { [weak self] result in
+                guard let self, isCurrent() else { return }
                 let profile: Profile
                 switch result {
-                case let .success(json):
+                case let .success(json) where json["mid"].intValue == token.mid:
                     profile = Profile(mid: json["mid"].intValue,
                                       username: json["uname"].stringValue,
                                       avatar: json["face"].stringValue)
-                case .failure:
+                default:
                     profile = Profile(mid: token.mid,
                                       username: "UID \(token.mid)",
                                       avatar: "")
                 }
-                var newAccount = Account(token: token,
+                guard self.ensureCredentials() else {
+                    completion(.failure(.decodeFail(message: "无法访问安全账号存储，请稍后重试")))
+                    return
+                }
+                let newAccount = Account(token: token,
                                          profile: profile,
                                          cookies: storedCookies,
                                          lastActiveAt: Date())
                 self.upsert(account: newAccount)
-                self.setActiveAccount(mid: newAccount.profile.mid, applyingCookies: false, notify: false)
-                self.updateAccount(mid: newAccount.profile.mid) { account in
-                    account.cookies = storedCookies
-                    account.lastActiveAt = Date()
-                    newAccount = account
+                self.activeMID = newAccount.profile.mid
+                guard self.persistAll() else {
+                    completion(.failure(.decodeFail(message: "无法安全保存账号，请稍后重试")))
+                    return
                 }
                 self.applyActiveAccountCookies()
-                self.persistAll()
                 self.notifyChange()
-                completion(newAccount)
+                completion(.success(newAccount))
         }
     }
 
@@ -93,23 +105,31 @@ final class AccountManager {
     }
 
     func setActiveAccount(mid: Int, applyingCookies: Bool = true, notify: Bool = true) {
+        guard ensureCredentials() else { return }
         guard storedAccounts.contains(where: { $0.profile.mid == mid }) else { return }
         activeMID = mid
-        persistActiveMID()
         updateAccount(mid: mid) { account in
             account.lastActiveAt = Date()
         }
+        guard persistAll() else { return }
         if applyingCookies {
             applyActiveAccountCookies()
         }
-        persistAll()
         if notify {
             notifyChange()
         }
     }
 
     func updateActiveAccount(token: LoginToken, cookies: [HTTPCookie]? = nil) {
-        guard let mid = activeAccount?.profile.mid else { return }
+        guard let original = activeAccount?.token else { return }
+        updateAccount(token: token, replacing: original, cookies: cookies)
+    }
+
+    func updateAccount(token: LoginToken, replacing original: LoginToken, cookies: [HTTPCookie]? = nil) {
+        guard ensureCredentials() else { return }
+        let mid = original.mid
+        guard token.mid == mid,
+              storedAccounts.contains(where: { $0.profile.mid == mid && $0.token == original }) else { return }
         updateAccount(mid: mid) { account in
             account.token = token
             account.lastActiveAt = Date()
@@ -117,24 +137,28 @@ final class AccountManager {
                 account.cookies = cookies.map(StoredCookie.init)
             }
         }
-        persistAll()
+        guard persistAll() else { return }
+        if activeMID == mid { applyActiveAccountCookies() }
         notifyChange()
     }
 
     func updateActiveProfile(username: String, avatar: String) {
+        guard ensureCredentials() else { return }
         guard let mid = activeAccount?.profile.mid else { return }
         updateAccount(mid: mid) { account in
             account.profile.username = username
             account.profile.avatar = avatar
         }
-        persistAll()
+        guard persistAll() else { return }
         notifyChange()
     }
 
     @MainActor
     func refreshActiveAccountProfile() {
-        fetchProfile { [weak self] result in
-                guard let self else { return }
+        guard let account = activeAccount else { return }
+        let original = account.token
+        fetchProfile(using: original, cookies: account.cookies) { [weak self] result in
+                guard let self, self.activeAccount?.token == original else { return }
                 switch result {
                 case let .success(json):
                     self.updateActiveProfile(username: json["uname"].stringValue,
@@ -146,6 +170,7 @@ final class AccountManager {
     }
 
     func syncActiveAccountCookies() {
+        guard ensureCredentials() else { return }
         guard let mid = activeAccount?.profile.mid else { return }
         let cookies = CookieHandler.shared.currentStoredCookies()
         updateAccount(mid: mid) { account in
@@ -155,44 +180,41 @@ final class AccountManager {
     }
 
     @discardableResult
-    func removeAccount(_ account: Account) -> Bool {
+    func removeAccount(_ account: Account) throws -> Bool {
+        guard ensureCredentials() else { throw RequestError.decodeFail(message: "无法访问安全账号存储，请稍后重试") }
         storedAccounts.removeAll(where: { $0.profile.mid == account.profile.mid })
-        persistAccounts()
         let removedActive = activeMID == account.profile.mid
         if removedActive {
-            activeMID = nil
-            persistActiveMID()
-            if let next = storedAccounts.sorted(by: { $0.lastActiveAt > $1.lastActiveAt }).first {
-                setActiveAccount(mid: next.profile.mid)
-            } else {
-                CookieHandler.shared.removeCookie()
-                notifyChange()
-            }
-        } else {
-            notifyChange()
+            activeMID = storedAccounts.sorted(by: { $0.lastActiveAt > $1.lastActiveAt }).first?.profile.mid
         }
+        guard persistAll() else { throw RequestError.decodeFail(message: "无法保存退出状态，请重试") }
+        if removedActive {
+            if activeMID == nil { CookieHandler.shared.removeCookie() }
+            else { applyActiveAccountCookies() }
+        }
+        notifyChange()
         return !storedAccounts.isEmpty
     }
 
-    func removeAllAccounts() {
+    func removeAllAccounts() throws {
+        guard ensureCredentials() else { throw RequestError.decodeFail(message: "无法访问安全账号存储，请稍后重试") }
         storedAccounts.removeAll()
-        persistAccounts()
         activeMID = nil
-        persistActiveMID()
+        guard persistAll() else { throw RequestError.decodeFail(message: "无法保存退出状态，请重试") }
         CookieHandler.shared.removeCookie()
         notifyChange()
     }
 
-    func handleAuthenticationFailure() {
-        guard let account = activeAccount else { return }
-        _ = removeAccount(account)
+    func handleAuthenticationFailure(for token: LoginToken) {
+        guard let account = storedAccounts.first(where: { $0.token == token }) else { return }
+        _ = try? removeAccount(account)
     }
 
     // MARK: - Private helpers
 
     @MainActor
-    private func fetchProfile(using token: LoginToken? = nil, completion: @escaping @MainActor @Sendable (Result<JSON, RequestError>) -> Void) {
-        WebRequest.requestLoginInfo(accessKey: token?.accessToken, complete: completion)
+    private func fetchProfile(using token: LoginToken, cookies: [StoredCookie], completion: @escaping @MainActor @Sendable (Result<JSON, RequestError>) -> Void) {
+        WebRequest.requestLoginInfo(accessKey: token.accessToken, cookies: cookies, complete: completion)
     }
 
     private func applyActiveAccountCookies() {
@@ -201,36 +223,65 @@ final class AccountManager {
     }
 
     private func loadFromStorage() {
-        if let data = storage.data(forKey: accountsKey) {
-            do {
+        credentialsAvailable = true
+        do {
+            if let data = try AccountCredentialStorage.read() {
                 storedAccounts = try JSONDecoder().decode([Account].self, from: data)
-            } catch {
-                storedAccounts = []
+                storage.set(try JSONEncoder().encode(storedAccounts.map(\.profile)), forKey: accountsKey)
+            } else if let data = storage.data(forKey: accountsKey),
+                      let legacy = try? JSONDecoder().decode([Account].self, from: data) {
+                storedAccounts = legacy
+                // Keep the legacy copy until the secure write has succeeded.
+                try AccountCredentialStorage.write(data)
+                storage.set(try JSONEncoder().encode(legacy.map(\.profile)), forKey: accountsKey)
             }
+        } catch {
+            credentialsAvailable = false
+            NSLog("Account credentials unavailable (%@); preserving stored data", String(describing: error as NSError))
         }
         if storage.object(forKey: activeKey) != nil {
             let mid = storage.integer(forKey: activeKey)
             activeMID = storedAccounts.contains(where: { $0.profile.mid == mid }) ? mid : nil
         }
         Self.tokenStorage.withLock { $0 = activeAccount?.token }
+        committedAccounts = storedAccounts
+        committedMID = activeMID
     }
 
-    private func persistAll() {
-        persistAccounts()
+    private func ensureCredentials() -> Bool {
+        if !credentialsAvailable { loadFromStorage() }
+        return credentialsAvailable
+    }
+
+    @discardableResult
+    private func persistAll() -> Bool {
+        guard persistAccounts() else {
+            storedAccounts = committedAccounts
+            activeMID = committedMID
+            Self.tokenStorage.withLock { $0 = activeAccount?.token }
+            return false
+        }
         persistActiveMID()
+        committedAccounts = storedAccounts
+        committedMID = activeMID
+        return true
     }
 
-    private func persistAccounts() {
-        let encoder = JSONEncoder()
-        if let data = try? encoder.encode(storedAccounts) {
-            storage.set(data, forKey: accountsKey)
-        } else {
-            storage.removeObject(forKey: accountsKey)
+    private func persistAccounts() -> Bool {
+        guard credentialsAvailable else { return false }
+        do {
+            try AccountCredentialStorage.write(JSONEncoder().encode(storedAccounts))
+            storage.set(try JSONEncoder().encode(storedAccounts.map(\.profile)), forKey: accountsKey)
+            return true
+        } catch {
+            NSLog("Unable to persist account credentials; preserving stored data")
+            return false
         }
     }
 
     private func persistActiveMID() {
         Self.tokenStorage.withLock { $0 = activeAccount?.token }
+        guard credentialsAvailable else { return }
         if let activeMID {
             storage.set(activeMID, forKey: activeKey)
         } else {
@@ -253,5 +304,38 @@ final class AccountManager {
 
     private func notifyChange() {
         NotificationCenter.default.post(name: AccountManager.didUpdateNotification, object: self)
+    }
+}
+
+private enum AccountCredentialStorage {
+    static var query: [String: Any] { [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "BilibiliLive.accounts",
+        kSecAttrAccount as String: "credentials",
+    ] }
+
+    static func read() throws -> Data? {
+        var query = query
+        query[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+        return data
+    }
+
+    static func write(_ data: Data) throws {
+        var status = SecItemUpdate(query as CFDictionary, [kSecValueData: data] as CFDictionary)
+        if status == errSecItemNotFound {
+            var item = query
+            item[kSecValueData as String] = data
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            status = SecItemAdd(item as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
     }
 }

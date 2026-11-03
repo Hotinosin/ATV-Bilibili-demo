@@ -9,6 +9,10 @@ import AVKit
 import Combine
 import UIKit
 
+extension Notification.Name {
+    static let danmuMaskChanged = Notification.Name("Settings.danmuMaskChanged")
+}
+
 class MaskViewPugin: NSObject, CommonPlayerPlugin {
     weak var maskView: UIView?
     var maskProvider: MaskProvider
@@ -17,6 +21,7 @@ class MaskViewPugin: NSObject, CommonPlayerPlugin {
     private weak var observedPlayer: AVPlayer?
     private weak var outputItem: AVPlayerItem?
     private var visibilitySubscription: AnyCancellable?
+    private var maskSubscription: AnyCancellable?
 
     init(maskView: UIView, maskProvider: MaskProvider) {
         self.maskView = maskView
@@ -30,7 +35,14 @@ class MaskViewPugin: NSObject, CommonPlayerPlugin {
     func playerDidChange(player: AVPlayer) {
         cleanUp()
         observedPlayer = player
-        if Defaults.shared.showDanmu { maskProvider.start() }
+        updateMask()
+    }
+
+    private func updateMask() {
+        guard let player = observedPlayer else { return }
+        stopMask()
+        guard Settings.danmuMask, Defaults.shared.showDanmu else { return }
+        maskProvider.start()
         if maskProvider.needVideoOutput() {
             setUpOutput(player: player)
         }
@@ -55,30 +67,32 @@ class MaskViewPugin: NSObject, CommonPlayerPlugin {
 
     func playerWillCleanUp(playerVC: AVPlayerViewController) {
         visibilitySubscription = nil
+        maskSubscription = nil
         cleanUp()
     }
 
     func playerDidLoad(playerVC: AVPlayerViewController) {
         visibilitySubscription = Defaults.shared.$showDanmu
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] enabled in
-                guard let self else { return }
-                if enabled, observedPlayer != nil {
-                    maskProvider.start()
-                } else {
-                    maskProvider.stop()
-                    maskView?.layer.mask = nil
-                }
+            .sink { [weak self] _ in
+                self?.updateMask()
             }
+        maskSubscription = NotificationCenter.default.publisher(for: .danmuMaskChanged)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateMask() }
     }
 
     private func cleanUp() {
+        stopMask()
+        observedPlayer = nil
+    }
+
+    private func stopMask() {
         maskProvider.stop()
         if let observer, let observedPlayer {
             observedPlayer.removeTimeObserver(observer)
         }
         observer = nil
-        observedPlayer = nil
         if let videoOutput, let outputItem {
             outputItem.remove(videoOutput)
         }

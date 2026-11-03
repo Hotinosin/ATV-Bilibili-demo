@@ -4,10 +4,10 @@ import UIKit
 final class WebRecommendViewController: StandardVideoCollectionViewController<WebRecommendItem> {
     override func setupCollectionView() {
         super.setupCollectionView()
-        collectionVC.pageSize = 12
-        collectionVC.isShowCove = true
+        // Recommendation batches may shrink after filtering non-video entries.
+        collectionVC.pageSize = 1
         collectionVC.loadViewIfNeeded()
-        collectionVC.collectionView.contentInset.top = SegmentViewController.contentTopInset
+        collectionVC.contentInset.top = SegmentViewController.contentTopInset
     }
 
     override func request(page: Int) async throws -> [WebRecommendItem] {

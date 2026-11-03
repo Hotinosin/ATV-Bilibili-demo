@@ -1,11 +1,12 @@
-// swift-tools-version:5.1
+// swift-tools-version:6.0
 import PackageDescription
 
 let package = Package(
     name: "BuildTools",
-    platforms: [.macOS(.v10_11)],
+    platforms: [.macOS(.v13)],
     dependencies: [
-        .package(url: "https://github.com/nicklockwood/SwiftFormat", from: "0.55.5"),
+        .package(url: "https://github.com/nicklockwood/SwiftFormat", exact: "0.55.5"),
     ],
-    targets: [.target(name: "BuildTools", path: "")]
+    targets: [.target(name: "BuildTools", path: "", sources: ["Empty.swift"])],
+    swiftLanguageModes: [.v6]
 )

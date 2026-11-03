@@ -12,5 +12,5 @@ let package = Package(
         .product(name: "NIOCore", package: "swift-nio"),
         .product(name: "NIOHTTP1", package: "swift-nio"),
         .product(name: "NIOTransportServices", package: "swift-nio-transport-services")
-    ]), .testTarget(name: "BiliNetworkTests", dependencies: ["BiliNetwork", .product(name: "NIOCore", package: "swift-nio")])]
+    ]), .testTarget(name: "BiliNetworkTests", dependencies: ["BiliNetwork", .product(name: "NIOCore", package: "swift-nio"), .product(name: "NIOEmbedded", package: "swift-nio")])]
 )

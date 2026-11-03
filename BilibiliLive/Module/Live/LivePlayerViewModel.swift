@@ -35,6 +35,7 @@ class LivePlayerViewModel {
     private var stopped = false
 
     func stop() {
+        guard !stopped else { return }
         stopped = true
         loadTask?.cancel()
         retryTask?.cancel()
@@ -175,11 +176,10 @@ class LivePlayerViewModel {
         }
 
         allPlayInfos.sort { a, b in
-            return a.current_qn ?? 0 > b.current_qn ?? 0
-        }
-
-        allPlayInfos.sort { a, b in
-            return a.formate == "fmp4"
+            let aPreferred = a.formate == "fmp4"
+            let bPreferred = b.formate == "fmp4"
+            if aPreferred != bPreferred { return aPreferred }
+            return (a.current_qn ?? 0) > (b.current_qn ?? 0)
         }
 
         Logger.debug("all info arry:\(playInfos)")

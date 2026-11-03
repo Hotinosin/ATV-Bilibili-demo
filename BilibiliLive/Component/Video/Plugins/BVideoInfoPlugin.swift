@@ -7,6 +7,7 @@
 
 import AVKit
 import Kingfisher
+import SwiftUI
 
 class BVideoInfoPlugin: NSObject, CommonPlayerPlugin {
     let title: String?
@@ -14,9 +15,80 @@ class BVideoInfoPlugin: NSObject, CommonPlayerPlugin {
     let desp: String?
     let pic: URL?
     let viewPoints: [PlayerInfo.ViewPoint]?
-    private weak var configuredPlayer: AVPlayer?
+    private weak var configuredItem: AVPlayerItem?
     private weak var playerVC: AVPlayerViewController?
     private var metadataTask: Task<Void, Never>?
+    private var audioFormatLabel: String?
+    private let audioBadge = UIView()
+    private let audioBadgeLabel = UILabel()
+    private let qualityBadge = UIView()
+    private let qualityBadgeLabel = UILabel()
+    private let videoFormatBadge = UILabel()
+    private let formatBadges = UIStackView()
+    private var resolutionObservation: NSKeyValueObservation?
+
+    private func installAudioBadge(container: UIView) {
+        guard audioBadge.superview == nil else { return }
+        audioBadge.isUserInteractionEnabled = false
+        audioBadge.backgroundColor = UIColor(red: 0.96, green: 0.79, blue: 0.35, alpha: 1)
+        audioBadge.layer.cornerRadius = 8
+        audioBadge.isHidden = audioFormatLabel == nil
+        audioBadgeLabel.font = .systemFont(ofSize: 22, weight: .semibold)
+        audioBadgeLabel.textColor = UIColor(white: 0.12, alpha: 1)
+        audioBadgeLabel.text = audioFormatLabel
+        audioBadge.translatesAutoresizingMaskIntoConstraints = false
+        audioBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        formatBadges.axis = .horizontal
+        formatBadges.spacing = 10
+        formatBadges.isUserInteractionEnabled = false
+        formatBadges.translatesAutoresizingMaskIntoConstraints = false
+        qualityBadge.backgroundColor = UIColor(white: 0.2, alpha: 1)
+        qualityBadge.layer.cornerRadius = 8
+        qualityBadge.isHidden = true
+        qualityBadgeLabel.font = audioBadgeLabel.font
+        qualityBadgeLabel.textColor = .white
+        qualityBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        qualityBadge.addSubview(qualityBadgeLabel)
+        formatBadges.addArrangedSubview(qualityBadge)
+        videoFormatBadge.font = audioBadgeLabel.font
+        videoFormatBadge.textColor = .white
+        videoFormatBadge.backgroundColor = UIColor(white: 0.2, alpha: 1)
+        videoFormatBadge.layer.cornerRadius = 8
+        videoFormatBadge.clipsToBounds = true
+        videoFormatBadge.isHidden = true
+        formatBadges.addArrangedSubview(videoFormatBadge)
+        formatBadges.addArrangedSubview(audioBadge)
+        container.addSubview(formatBadges)
+        audioBadge.addSubview(audioBadgeLabel)
+        // AVKit exposes visibility, but not the system transport buttons' layout anchors.
+        NSLayoutConstraint.activate([
+            formatBadges.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -80),
+            formatBadges.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -60),
+            qualityBadgeLabel.leadingAnchor.constraint(equalTo: qualityBadge.leadingAnchor, constant: 12),
+            qualityBadgeLabel.trailingAnchor.constraint(equalTo: qualityBadge.trailingAnchor, constant: -12),
+            qualityBadgeLabel.topAnchor.constraint(equalTo: qualityBadge.topAnchor, constant: 6),
+            qualityBadgeLabel.bottomAnchor.constraint(equalTo: qualityBadge.bottomAnchor, constant: -6),
+            audioBadgeLabel.leadingAnchor.constraint(equalTo: audioBadge.leadingAnchor, constant: 12),
+            audioBadgeLabel.trailingAnchor.constraint(equalTo: audioBadge.trailingAnchor, constant: -12),
+            audioBadgeLabel.topAnchor.constraint(equalTo: audioBadge.topAnchor, constant: 6),
+            audioBadgeLabel.bottomAnchor.constraint(equalTo: audioBadge.bottomAnchor, constant: -6),
+        ])
+    }
+
+    func transportBarVisibilityDidChange(_ visible: Bool) {
+        formatBadges.alpha = visible ? 1 : 0
+        if visible, let view = playerVC?.view {
+            resizePlaybackTitle(in: view)
+        }
+    }
+
+    private func resizePlaybackTitle(in view: UIView) {
+        if let label = view as? UILabel, let title, !title.isEmpty,
+           label.text == title, label.font.pointSize > 44 {
+            label.font = label.font.withSize(44)
+        }
+        for child in view.subviews { resizePlaybackTitle(in: child) }
+    }
 
     init(title: String?, subTitle: String?, desp: String?, pic: URL?, viewPoints: [PlayerInfo.ViewPoint]?) {
         self.title = title
@@ -29,6 +101,10 @@ class BVideoInfoPlugin: NSObject, CommonPlayerPlugin {
 
     func playerDidLoad(playerVC: AVPlayerViewController) {
         self.playerVC = playerVC
+        // Keep the badge above AVKit's transport-bar dimming layer.
+        if let container = playerVC.parent?.view {
+            installAudioBadge(container: container)
+        }
         if let player = playerVC.player {
             updatePlayerInfo(player: player)
         }
@@ -42,18 +118,49 @@ class BVideoInfoPlugin: NSObject, CommonPlayerPlugin {
         updatePlayerInfo(player: player)
     }
 
+    func playerItemDidChange(playerItem: AVPlayerItem) {
+        guard let player = playerVC?.player, player.currentItem === playerItem else { return }
+        updatePlayerInfo(player: player)
+    }
+
     func playerWillCleanUp(playerVC: AVPlayerViewController) {
         metadataTask?.cancel()
         metadataTask = nil
-        configuredPlayer = nil
+        configuredItem = nil
+        resolutionObservation = nil
+        formatBadges.removeFromSuperview()
         self.playerVC = nil
     }
 
     deinit { metadataTask?.cancel() }
 
+    func updateAudioFormat(_ label: String?) {
+        guard audioFormatLabel != label else { return }
+        Logger.debug("[audio-status] format=\(label ?? "standard")")
+        audioFormatLabel = label
+        audioBadgeLabel.text = label
+        audioBadge.isHidden = label == nil
+    }
+
+    func updateVideoFormat(_ label: String?) {
+        videoFormatBadge.text = label.map { "  \($0)  " }
+        videoFormatBadge.isHidden = label == nil
+    }
+
     private func updatePlayerInfo(player: AVPlayer) {
-        guard configuredPlayer !== player else { return }
-        configuredPlayer = player
+        guard let item = player.currentItem, configuredItem !== item else { return }
+        configuredItem = item
+        qualityBadge.isHidden = true
+        resolutionObservation = item.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
+            let size = item.presentationSize
+            Task { @MainActor [weak self, weak item] in
+                guard let self, let item, self.configuredItem === item else { return }
+                let label = Self.resolutionLabel(width: size.width, height: size.height)
+                self.qualityBadgeLabel.text = label
+                self.qualityBadge.isHidden = label == nil
+            }
+        }
+        updateAudioFormat(nil)
         metadataTask?.cancel()
         MainActor.callSafely {
             guard self.playerVC?.player === player else { return }
@@ -72,8 +179,26 @@ class BVideoInfoPlugin: NSObject, CommonPlayerPlugin {
         }
     }
 
+    static func resolutionLabel(width: CGFloat, height: CGFloat) -> String? {
+        let pixels = min(width, height)
+        guard pixels.isFinite, pixels > 0 else { return nil }
+        let resolution = [360, 480, 720, 1080, 1440, 2160, 4320].first { pixels <= CGFloat($0) } ?? Int(pixels.rounded())
+        return "\(resolution)p"
+    }
+
     private func updatePlayerCharpter(viewPoints: [PlayerInfo.ViewPoint], player: AVPlayer) async {
-        guard let playerItem = player.currentItem else { return }
+        guard !Task.isCancelled, let playerItem = player.currentItem else { return }
+        let viewPoints = viewPoints.filter {
+            $0.from.isFinite && $0.to.isFinite && $0.from >= 0 && $0.to > $0.from
+        }.sorted { $0.from < $1.from }
+        guard !viewPoints.isEmpty else {
+            playerItem.navigationMarkerGroups = []
+            return
+        }
+        // Make chapters selectable before their optional artwork finishes downloading.
+        playerItem.navigationMarkerGroups = [AVNavigationMarkersGroup(
+            title: nil, timedNavigationMarkers: viewPoints.map { convertTimedMetadataGroup(viewPoint: $0) }
+        )]
         var chapters = viewPoints
         await withTaskGroup(of: (Int, Data?).self) { group in
             var pending = 0
@@ -135,10 +260,28 @@ class BVideoInfoPlugin: NSObject, CommonPlayerPlugin {
     }
 }
 
+@MainActor final class OnlineCountState: ObservableObject {
+    @Published var text: String?
+}
+
+struct OnlineCountView: View {
+    @ObservedObject var state: OnlineCountState
+    var body: some View {
+        Text(state.text ?? "")
+            .font(.system(size: 20))
+            .foregroundStyle(.white.opacity(0.85))
+            .shadow(color: .black.opacity(0.8), radius: 3, x: 0, y: 1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .allowsHitTesting(false)
+            .accessibilityIdentifier("player.onlineCount")
+    }
+}
+
 final class VideoOnlineCountPlugin: NSObject, CommonPlayerPlugin {
     private let aid: Int
     private let cid: Int
-    private let label = UILabel()
+    private let displayState = OnlineCountState()
+    private var host: UIHostingController<OnlineCountView>?
     private var refreshTask: Task<Void, Never>?
 
     init(aid: Int, cid: Int) {
@@ -148,18 +291,24 @@ final class VideoOnlineCountPlugin: NSObject, CommonPlayerPlugin {
     }
 
     func addViewToPlayerOverlay(container: UIView) {
-        label.font = .systemFont(ofSize: 20)
-        label.textColor = .white.withAlphaComponent(0.85)
-        label.layer.shadowColor = UIColor.black.cgColor
-        label.layer.shadowOpacity = 0.8
-        label.layer.shadowRadius = 3
-        label.layer.shadowOffset = CGSize(width: 0, height: 1)
-        label.isUserInteractionEnabled = false
-        container.addSubview(label)
-        label.snp.makeConstraints { make in
+        guard host == nil else { return }
+        let host = UIHostingController(rootView: OnlineCountView(state: displayState))
+        host.safeAreaRegions = []
+        host.view.backgroundColor = .clear
+        host.view.isUserInteractionEnabled = false
+        var responder: UIResponder? = container
+        while let current = responder, !(current is UIViewController) { responder = current.next }
+        let owner = responder as? UIViewController
+        owner?.addChild(host)
+        container.addSubview(host.view)
+        host.view.snp.makeConstraints { make in
             make.leading.equalToSuperview().offset(20)
+            make.trailing.equalToSuperview().offset(-20)
             make.bottom.equalToSuperview().offset(-20)
+            make.height.equalTo(28)
         }
+        host.didMove(toParent: owner)
+        self.host = host
     }
 
     func playerWillStart(player: AVPlayer) {
@@ -171,11 +320,11 @@ final class VideoOnlineCountPlugin: NSObject, CommonPlayerPlugin {
                 do {
                     let response = try await WebRequest.requestOnlineCount(aid: aid, cid: cid)
                     guard !Task.isCancelled else { return }
-                    self?.label.text = response.show_switch.total && !response.total.isEmpty
+                    self?.displayState.text = response.show_switch.total && !response.total.isEmpty
                         ? "\(response.total) 人同时在看" : nil
                 } catch {
                     guard !Task.isCancelled else { return }
-                    self?.label.text = nil
+                    self?.displayState.text = nil
                 }
                 do {
                     try await Task.sleep(nanoseconds: 30_000_000_000)
@@ -187,7 +336,11 @@ final class VideoOnlineCountPlugin: NSObject, CommonPlayerPlugin {
     func playerWillCleanUp(playerVC: AVPlayerViewController) {
         refreshTask?.cancel()
         refreshTask = nil
-        label.removeFromSuperview()
+        host?.willMove(toParent: nil)
+        host?.view.removeFromSuperview()
+        host?.removeFromParent()
+        host = nil
+        displayState.text = nil
     }
 
     deinit { refreshTask?.cancel() }

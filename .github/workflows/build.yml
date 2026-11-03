@@ -16,6 +16,27 @@ jobs:
       - uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: 'latest-stable'
+      - name: Resolve regression dependencies
+        run: xcodebuild -resolvePackageDependencies -project BilibiliLive.xcodeproj -scheme BilibiliLive -clonedSourcePackagesDirPath /tmp/atv-audit-sourcepackages
+      - name: Source and behavior regression checks
+        run: |
+          set -euo pipefail
+          for check in scripts/check-*.rb; do
+            case "$check" in
+              *check-live-decoder.rb|*check-native-loading.rb|*check-native-comment.rb|*check-native-login.rb|*check-player-artwork.rb|*check-swift6-request-encoding.rb|*check-swift6-protobuf.rb) continue ;;
+            esac
+            ruby "$check"
+          done
+      - name: Build simulator regression products once
+        run: xcodebuild -project BilibiliLive.xcodeproj -scheme BilibiliLive -configuration Release -sdk appletvsimulator -destination 'generic/platform=tvOS Simulator' -derivedDataPath /tmp/atv-audit-derived -clonedSourcePackagesDirPath /tmp/atv-audit-sourcepackages -disableAutomaticPackageResolution CODE_SIGNING_ALLOWED=NO build
+      - name: Product-dependent regression checks
+        env:
+          ATV_BUILD_PRODUCTS: /tmp/atv-audit-derived/Build/Products/Release-appletvsimulator
+        run: |
+          set -euo pipefail
+          for check in live-decoder native-loading native-comment native-login player-artwork swift6-request-encoding swift6-protobuf; do
+            ruby "scripts/check-${check}.rb"
+          done
       - name: Build
         run: |
           fastlane build_unsign_ipa

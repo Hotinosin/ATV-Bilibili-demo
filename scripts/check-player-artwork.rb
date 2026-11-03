@@ -5,7 +5,7 @@ source = File.read(File.expand_path('../BilibiliLive/Component/Player/AVPlayerMe
 method = source[/    nonisolated static func makeArtwork\(.*?\n    \}/m] or abort 'FAIL: nonisolated artwork boundary missing'
 metadata = source[/    static func createMetadataItem.*?\n    \}/m] or abort 'FAIL: metadata helper missing'
 kingfisher = ARGV.include?('--kingfisher')
-products = ENV.fetch('ATV_KINGFISHER_PRODUCTS') if kingfisher
+products = ENV.fetch('ATV_BUILD_PRODUCTS', '/tmp/atv-performance-release/Build/Products/Release-appletvsimulator') if kingfisher
 bridge = ''
 cache_check = ''
 if kingfisher

@@ -2,28 +2,13 @@
 //  SearchResultViewController.swift
 //  BilibiliLive
 //
-//  Created by whw on 2022/11/2.
-//
 
-import Combine
-import Kingfisher
+import SwiftUI
 import UIKit
 
 class SearchResultViewController: UIViewController {
-    var collectionView: UICollectionView!
-    var dataSource: UICollectionViewDiffableDataSource<SearchList, Item>!
-    var currentSnapshot: NSDiffableDataSourceSnapshot<SearchList, Item>!
-    static let titleElementKind = "titleElementKind"
-
-    enum Item: Hashable {
-        case video(SearchResult.Video)
-        case bangumi(SearchResult.Bangumi)
-        case user(SearchResult.User)
-        case liveRoom(SearchLiveResult.Result.LiveRoom)
-    }
-
-    @Published var searchText: String = ""
-    var cancellable: Cancellable?
+    fileprivate let state = SearchResultsState()
+    private var searchText = ""
     private let suggestDelayWork = DelayWork(delay: 1.0, noDelayForFirstTask: true)
     private var showHistorySuggest = false
     private let hotSuggestLimit = 6
@@ -31,219 +16,222 @@ class SearchResultViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-
-        collectionView = UICollectionView(frame: .zero, collectionViewLayout: createLayout())
-        collectionView.delegate = self
-        tabBarObservedScrollView = collectionView
-        view.addSubview(collectionView)
-        collectionView.snp.makeConstraints { make in
-            make.edges.equalToSuperview()
-        }
-        configureDataSource()
-
-        cancellable = $searchText
-            .filter({ $0.count > 0 })
-            .debounce(for: 1.5, scheduler: RunLoop.main)
-            .removeDuplicates()
-            .sink { [weak self] key in
-                guard let self else { return }
-                Task { @MainActor in
-                    await self.performSearch(key: key)
-                }
-            }
-    }
-
-    @MainActor
-    private func performSearch(key: String) async {
-        // 使用 async let 并行请求
-        async let searchResultTask = WebRequest.requestSearchResult(key: key)
-        async let liveResultTask = WebRequest.requestSearchLiveResult(key: key)
-
-        let searchResult = try? await searchResultTask
-        let liveResult = try? await liveResultTask
-
-        updateSnapshot(searchResult: searchResult, liveResult: liveResult)
-    }
-
-    @MainActor
-    private func updateSnapshot(searchResult: SearchResult?, liveResult: SearchLiveResult?) {
-        currentSnapshot.deleteAllItems()
-        dataSource.apply(currentSnapshot)
-
-        let defaultHeight = NSCollectionLayoutDimension.fractionalWidth(Settings.displayStyle == .large ? 0.26 : 0.2)
-
-        // 添加综合搜索结果
-        if let searchResult {
-            for section in searchResult.result {
-                switch section {
-                case let .video(data):
-                    let list = SearchList(title: "视频", height: defaultHeight, scrollingBehavior: .continuous)
-                    currentSnapshot.appendSections([list])
-                    currentSnapshot.appendItems(data.map { .video($0) }, toSection: list)
-                case let .bangumi(data):
-                    let list = SearchList(title: "番剧", height: defaultHeight, scrollingBehavior: .continuous)
-                    currentSnapshot.appendSections([list])
-                    currentSnapshot.appendItems(data.map { .bangumi($0) }, toSection: list)
-                case let .movie(data):
-                    let list = SearchList(title: "影视", height: .absolute(Settings.displayStyle.heightEstimated), scrollingBehavior: .none)
-                    currentSnapshot.appendSections([list])
-                    currentSnapshot.appendItems(data.map { .bangumi($0) }, toSection: list)
-                case let .user(data):
-                    let list = SearchList(title: "用户", height: .estimated(140), scrollingBehavior: .continuous)
-                    currentSnapshot.appendSections([list])
-                    currentSnapshot.appendItems(data.map { .user($0) }, toSection: list)
-                case .none:
-                    break
-                }
-            }
-        }
-
-        // 添加直播搜索结果
-        if let liveResult, let liveRooms = liveResult.result.live_room, !liveRooms.isEmpty {
-            let list = SearchList(title: "直播", height: defaultHeight, scrollingBehavior: .continuous)
-            currentSnapshot.appendSections([list])
-            currentSnapshot.appendItems(liveRooms.map { .liveRoom($0) }, toSection: list)
-        }
-
-        dataSource.apply(currentSnapshot)
-    }
-}
-
-extension SearchResultViewController {
-    private func createLayout() -> UICollectionViewLayout {
-        let sectionProvider = { [self]
-            (sectionIndex: Int, layoutEnvironment: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection? in
-                let sectionIdentifier = dataSource.snapshot().sectionIdentifiers[sectionIndex]
-
-                let section: NSCollectionLayoutSection
-                if sectionIdentifier.scrollingBehavior == .none {
-                    let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1),
-                                                           heightDimension: sectionIdentifier.height)
-                    let itemSize = NSCollectionLayoutSize(widthDimension: sectionIdentifier.width,
-                                                          heightDimension: .fractionalHeight(1))
-                    let item = NSCollectionLayoutItem(layoutSize: itemSize)
-                    let hSpacing: CGFloat = Settings.displayStyle == .large ? 35 : 30
-                    item.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: hSpacing, bottom: 0, trailing: hSpacing)
-                    let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, subitems: [item])
-                    group.edgeSpacing = .init(leading: .fixed(0), top: .fixed(Settings.displayStyle.vSpacing), trailing: .fixed(0), bottom: .fixed(0))
-                    section = NSCollectionLayoutSection(group: group)
-                    section.interGroupSpacing = Settings.displayStyle.vSpacing
-                } else {
-                    let groupSize = NSCollectionLayoutSize(widthDimension: sectionIdentifier.width,
-                                                           heightDimension: sectionIdentifier.height)
-                    let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1),
-                                                          heightDimension: .fractionalHeight(1))
-                    let item = NSCollectionLayoutItem(layoutSize: itemSize)
-                    let hSpacing: CGFloat = Settings.displayStyle == .large ? 35 : 30
-                    item.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: hSpacing, bottom: 0, trailing: hSpacing)
-                    let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, subitems: [item])
-                    group.edgeSpacing = .init(leading: .fixed(0), top: .fixed(40), trailing: .fixed(0), bottom: .fixed(0))
-                    section = NSCollectionLayoutSection(group: group)
-                    section.orthogonalScrollingBehavior = sectionIdentifier.scrollingBehavior
-                }
-
-                let titleSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0),
-                                                       heightDimension: .estimated(44))
-                let titleSupplementary = NSCollectionLayoutBoundarySupplementaryItem(
-                    layoutSize: titleSize,
-                    elementKind: FavoriteViewController.titleElementKind,
-                    alignment: .top
-                )
-                section.boundarySupplementaryItems = [titleSupplementary]
-                return section
-        }
-
-        let config = UICollectionViewCompositionalLayoutConfiguration()
-        config.interSectionSpacing = 20
-
-        let layout = UICollectionViewCompositionalLayout(
-            sectionProvider: sectionProvider, configuration: config
-        )
-        return layout
-    }
-
-    private func configureDataSource() {
-        let displayCell = UICollectionView.CellRegistration<FeedCollectionViewCell, any DisplayData> {
-            $0.setup(data: $2)
-        }
-        let userCell = UICollectionView.CellRegistration<UpCell, SearchResult.User> {
-            $0.nameLabel.text = $2.uname
-            $0.despLabel.text = $2.usign
-            $0.imageView.kf.setImage(with: $2.upic.addSchemeIfNeed(), options: [.processor(DownsamplingImageProcessor(size: CGSize(width: 80, height: 80))), .processor(RoundCornerImageProcessor(radius: .widthFraction(0.5))), .cacheSerializer(FormatIndicatedCacheSerializer.png)])
-        }
-        dataSource = UICollectionViewDiffableDataSource<SearchList, Item>(collectionView: collectionView) {
-            collectionView, indexPath, item in
-            switch item {
-            case let .video(item):
-                return collectionView.dequeueConfiguredReusableCell(using: displayCell, for: indexPath, item: item)
-            case let .bangumi(item):
-                return collectionView.dequeueConfiguredReusableCell(using: displayCell, for: indexPath, item: item)
-            case let .user(item):
-                return collectionView.dequeueConfiguredReusableCell(using: userCell, for: indexPath, item: item)
-            case let .liveRoom(item):
-                return collectionView.dequeueConfiguredReusableCell(using: displayCell, for: indexPath, item: item)
-            }
-        }
-
-        let supplementaryRegistration = UICollectionView.SupplementaryRegistration<TitleSupplementaryView>(elementKind: FavoriteViewController.titleElementKind) {
-            supplementaryView, string, indexPath in
-            if let snapshot = self.currentSnapshot {
-                let videoCategory = snapshot.sectionIdentifiers[indexPath.section]
-                supplementaryView.label.text = videoCategory.title
-            }
-        }
-
-        dataSource.supplementaryViewProvider = { view, kind, index in
-            return self.collectionView.dequeueConfiguredReusableSupplementary(
-                using: supplementaryRegistration, for: index
-            )
-        }
-
-        currentSnapshot = NSDiffableDataSourceSnapshot<SearchList, Item>()
-    }
-}
-
-extension SearchResultViewController: UICollectionViewDelegate {
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        guard let data = dataSource.itemIdentifier(for: indexPath) else { return }
-        switch data {
-        case let .video(data):
-            let detailVC = VideoDetailViewController.create(aid: data.aid, cid: 0)
-            detailVC.present(from: self)
-        case let .bangumi(data):
-            let detailVC = VideoDetailViewController.create(seasonId: data.season_id)
-            detailVC.present(from: self)
-        case let .user(data):
-            let upSpaceVC = UpSpaceViewController()
-            upSpaceVC.mid = data.mid
-            present(upSpaceVC, animated: true)
-        case let .liveRoom(data):
-            let playerVC = LivePlayerViewController()
-            let room = LiveRoom(
-                title: data.title,
-                room_id: data.roomid,
-                uname: data.uname,
-                keyframe: data.cover?.absoluteString,
-                face: data.uface,
-                cover_from_user: data.user_cover
-            )
-            playerVC.room = room
-            present(playerVC, animated: true)
-        }
-    }
-
-    func indexPathForPreferredFocusedView(in collectionView: UICollectionView) -> IndexPath? {
-        if let section = currentSnapshot.sectionIdentifiers.first, currentSnapshot.numberOfItems(inSection: section) > 0 {
-            return IndexPath(item: 0, section: 0)
-        }
-        return nil
-    }
-
-    func collectionView(_ collectionView: UICollectionView, didUpdateFocusIn context: UICollectionViewFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
-        // 从搜索框进入结果查看时，认为本搜索词是用户想要的，保存搜索历史
-        if context.previouslyFocusedIndexPath == nil && context.nextFocusedIndexPath != nil {
+        let host = UIHostingController(rootView: SearchResultsScreen(state: state, onSelect: { [weak self] item in
+            self?.select(item)
+        }, onFocus: { [weak self] in
+            guard let self else { return }
             Settings.addHistory(searchText)
+        }))
+        addChild(host)
+        view.addSubview(host.view)
+        host.view.makeConstraintsToBindToSuperview()
+        host.view.backgroundColor = .clear
+        host.didMove(toParent: self)
+    }
+
+    private func select(_ item: SearchResultItem) {
+        switch item {
+        case let .video(data):
+            VideoDetailViewController.create(aid: data.aid, cid: 0).present(from: self)
+        case let .bangumi(data):
+            VideoDetailViewController.create(seasonId: data.season_id).present(from: self)
+        case let .user(data):
+            let space = UpSpaceViewController()
+            space.mid = data.mid
+            present(space, animated: true)
+        case let .liveRoom(data):
+            let player = LivePlayerViewController()
+            player.room = LiveRoom(title: data.title, room_id: data.roomid, uname: data.uname,
+                                   keyframe: data.cover?.absoluteString, face: data.uface, cover_from_user: data.user_cover)
+            present(player, animated: true)
         }
+    }
+}
+
+enum SearchResultItem: Hashable {
+    case video(SearchResult.Video)
+    case bangumi(SearchResult.Bangumi)
+    case user(SearchResult.User)
+    case liveRoom(SearchLiveResult.Result.LiveRoom)
+
+    var id: String {
+        switch self {
+        case let .video(data): "video.\(data.aid)"
+        case let .bangumi(data): "season.\(data.season_id)"
+        case let .user(data): "user.\(data.mid)"
+        case let .liveRoom(data): "live.\(data.roomid)"
+        }
+    }
+
+    var displayData: (any DisplayData)? {
+        switch self {
+        case let .video(data): data
+        case let .bangumi(data): data
+        case .user: nil
+        case let .liveRoom(data): data
+        }
+    }
+}
+
+struct SearchResultSection: Identifiable {
+    let title: String
+    let items: [SearchResultItem]
+    let grid: Bool
+    var id: String { title }
+
+    static func sections(search: SearchResult?, live: SearchLiveResult?) -> [Self] {
+        var result: [Self] = []
+        for section in search?.result ?? [] {
+            let title: String
+            let items: [SearchResultItem]
+            let grid: Bool
+            switch section {
+            case let .video(data): title = "视频"; items = data.map(SearchResultItem.video); grid = false
+            case let .bangumi(data): title = "番剧"; items = data.map(SearchResultItem.bangumi); grid = false
+            case let .movie(data): title = "影视"; items = data.map(SearchResultItem.bangumi); grid = true
+            case let .user(data): title = "用户"; items = data.map(SearchResultItem.user); grid = false
+            case .none: continue
+            }
+            var seen = Set<String>()
+            let unique = items.filter { seen.insert($0.id).inserted }
+            if !unique.isEmpty { result.append(Self(title: title, items: unique, grid: grid)) }
+        }
+        if let rooms = live?.result.live_room, !rooms.isEmpty {
+            var seen = Set<Int>()
+            let items = rooms.filter { seen.insert($0.roomid).inserted }.map(SearchResultItem.liveRoom)
+            result.append(Self(title: "直播", items: items, grid: false))
+        }
+        return result
+    }
+}
+
+@MainActor final class SearchResultsState: ObservableObject {
+    @Published private(set) var sections: [SearchResultSection] = []
+    @Published private(set) var loading = false
+    @Published private(set) var failed = false
+    private(set) var query = ""
+    private var generation = 0
+    private var task: Task<Void, Never>?
+
+    deinit { task?.cancel() }
+
+    func search(_ key: String, debounce: Duration = .milliseconds(1500)) {
+        stop()
+        query = key
+        sections = []
+        failed = false
+        guard !key.isEmpty else { return }
+        loading = true
+        let current = generation
+        task = Task { [weak self] in
+            do { try await Task.sleep(for: debounce) } catch { return }
+            guard let self, !Task.isCancelled, current == generation else { return }
+            async let search = try? WebRequest.requestSearchResult(key: key)
+            async let live = try? WebRequest.requestSearchLiveResult(key: key)
+            let (searchResult, liveResult) = await (search, live)
+            guard !Task.isCancelled, current == generation else { return }
+            sections = SearchResultSection.sections(search: searchResult, live: liveResult)
+            failed = searchResult == nil && liveResult == nil
+            loading = false
+            task = nil
+        }
+    }
+
+    func stop() {
+        generation += 1
+        task?.cancel()
+        task = nil
+        loading = false
+    }
+}
+
+struct SearchResultsScreen: View {
+    @ObservedObject var state: SearchResultsState
+    let onSelect: (SearchResultItem) -> Void
+    let onFocus: () -> Void
+    @FocusState private var focused: String?
+
+    var body: some View {
+        GeometryReader { geometry in
+            let spacing: CGFloat = Settings.displayStyle == .large ? 70 : 60
+            let width = max(200, geometry.size.width * Settings.displayStyle.fractionalWidth - spacing)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 40) {
+                    ForEach(state.sections) { section in
+                        Text(section.title).font(.system(size: 36, weight: .semibold)).padding(.horizontal, spacing / 2)
+                        if section.grid {
+                            LazyVGrid(columns: Array(repeating: GridItem(.fixed(width), spacing: spacing), count: Settings.displayStyle.feedColCount), spacing: 24) {
+                                ForEach(section.items, id: \.id) { item in card(item, width: width) }
+                            }
+                            .padding(.horizontal, spacing / 2)
+                        } else {
+                            ScrollView(.horizontal) {
+                                LazyHStack(alignment: .top, spacing: spacing) {
+                                    ForEach(section.items, id: \.id) { item in card(item, width: width) }
+                                }
+                                .padding(.horizontal, spacing / 2)
+                                .padding(.vertical, 20)
+                            }
+                            .scrollClipDisabled()
+                        }
+                    }
+                    if state.loading { ProgressView().frame(maxWidth: .infinity) }
+                    if state.failed {
+                        Button("重新加载搜索结果") { state.search(state.query, debounce: .zero) }
+                            .padding(.horizontal, spacing / 2)
+                    }
+                }
+                .padding(.vertical, 40)
+            }
+            .onChange(of: focused) { previous, current in
+                if previous == nil, current != nil { onFocus() }
+            }
+            .scrollViewportFade()
+            .onDisappear { state.stop() }
+            .onAppear {
+                if state.sections.isEmpty, !state.loading, !state.query.isEmpty, !state.failed {
+                    state.search(state.query)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func card(_ item: SearchResultItem, width: CGFloat) -> some View {
+        Button { onSelect(item) } label: {
+            if case let .user(user) = item { Text(user.uname) }
+            else { Text(item.displayData?.title ?? "") }
+        }
+        .buttonStyle(SearchResultCardStyle(item: item, width: width))
+        .focused($focused, equals: item.id)
+        .accessibilityIdentifier("search.result." + item.id)
+    }
+}
+
+private struct SearchResultCardStyle: ButtonStyle {
+    let item: SearchResultItem
+    let width: CGFloat
+    @Environment(\.isFocused) private var focused
+
+    func makeBody(configuration: Configuration) -> some View {
+        Group {
+            if case let .user(user) = item {
+                HStack(spacing: 20) {
+                    CachedRemoteImage(url: user.upic.addSchemeIfNeed(), downsampleSize: CGSize(width: 80, height: 80), contentMode: .scaleAspectFill)
+                        .frame(width: 80, height: 80).clipShape(Circle())
+                    VStack(alignment: .leading, spacing: 16) {
+                        FocusedMarquee(text: user.uname, focused: focused).frame(height: 36)
+                        Text(user.usign).font(.system(size: 20)).lineLimit(1).foregroundStyle(.white.opacity(0.75))
+                    }
+                }
+                .padding(30).frame(width: width, height: 140)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: normailSornerRadius))
+                .scaleEffect(focused ? standardFocusScale : 1)
+            } else if let data = item.displayData {
+                FeedCardView(data: data, width: width, focused: focused)
+            }
+        }
+        .shadow(color: .black.opacity(focused ? 0.2 : 0), radius: 9, y: 4)
+        .animation(.easeOut(duration: 0.18), value: focused)
     }
 }
 
@@ -252,6 +240,7 @@ extension SearchResultViewController: UISearchResultsUpdating {
         guard searchController.searchBar.text != "清空历史" else { return }
         if let text = searchController.searchBar.text {
             searchText = text
+            if state.query != text { state.search(text) }
         }
 
         if let text = searchController.searchBar.text, !text.isEmpty {
@@ -418,7 +407,7 @@ struct SearchResult: Decodable, Hashable {
                 video.indices.forEach({ video[$0].title = video[$0].title.removingHTMLTags() })
                 // 过滤只保留视频类型，去掉直播和课堂等类型
                 video = video.filter { $0.type == "video" }
-                video = Array(Set(video))
+                video = video.uniqued()
                 self = .video(video)
             case .media_bangumi:
                 var bangumi = try container.decode([Bangumi].self, forKey: .data)
@@ -427,7 +416,7 @@ struct SearchResult: Decodable, Hashable {
                     break
                 }
                 bangumi.indices.forEach({ bangumi[$0].title = bangumi[$0].title.removingHTMLTags() })
-                bangumi = Array(Set(bangumi))
+                bangumi = bangumi.uniqued()
                 self = .bangumi(bangumi)
             case .media_ft:
                 var bangumi = try container.decode([Bangumi].self, forKey: .data)
@@ -436,7 +425,7 @@ struct SearchResult: Decodable, Hashable {
                     break
                 }
                 bangumi.indices.forEach({ bangumi[$0].title = bangumi[$0].title.removingHTMLTags() })
-                bangumi = Array(Set(bangumi))
+                bangumi = bangumi.uniqued()
                 self = .movie(bangumi)
             case .bili_user:
                 var user = try container.decode([User].self, forKey: .data)
@@ -444,7 +433,7 @@ struct SearchResult: Decodable, Hashable {
                     self = .none
                     break
                 }
-                user = Array(Set(user))
+                user = user.uniqued()
                 self = .user(user)
             case .none:
                 self = .none
@@ -453,20 +442,6 @@ struct SearchResult: Decodable, Hashable {
     }
 
     let result: [Section]
-}
-
-struct SearchList: Hashable {
-    let title: String
-    let width: NSCollectionLayoutDimension
-    let height: NSCollectionLayoutDimension
-    let scrollingBehavior: UICollectionLayoutSectionOrthogonalScrollingBehavior
-
-    @MainActor init(title: String, height: NSCollectionLayoutDimension, scrollingBehavior: UICollectionLayoutSectionOrthogonalScrollingBehavior) {
-        self.title = title
-        self.width = .fractionalWidth(Settings.displayStyle.fractionalWidth)
-        self.height = height
-        self.scrollingBehavior = scrollingBehavior
-    }
 }
 
 struct SearchLiveResult: Decodable, Hashable {

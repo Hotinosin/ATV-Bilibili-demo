@@ -20,9 +20,9 @@ class LivePlayerViewController: CommonPlayerViewController {
         Logger.debug("deinit live player")
     }
 
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        if isBeingDismissed { viewModel?.stop() }
+    override func stopPlayback() {
+        viewModel?.stop()
+        super.stopPlayback()
     }
 
     override func viewDidLoad() {

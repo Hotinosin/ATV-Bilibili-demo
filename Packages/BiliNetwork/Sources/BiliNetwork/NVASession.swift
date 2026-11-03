@@ -2,6 +2,28 @@ import Foundation
 import NIOCore
 import Synchronization
 
+final class PendingCommands: Sendable {
+    private struct State: Sendable {
+        var count = 0
+        var bytes = 0
+    }
+    private let state = Mutex(State())
+    func reserve(bytes: Int) -> Bool {
+        state.withLock { value in
+            guard value.count < 64, bytes <= 4_194_304 - value.bytes else { return false }
+            value.count += 1
+            value.bytes += bytes
+            return true
+        }
+    }
+    func release(bytes: Int) {
+        state.withLock { value in
+            value.count -= 1
+            value.bytes -= bytes
+        }
+    }
+}
+
 public final class NVASession: Sendable, Hashable {
     public struct NVAFrame: Sendable {
         public var isCommand = false
@@ -22,9 +44,21 @@ public final class NVASession: Sendable, Hashable {
         var pendingBytes = 0
     }
     private let state = Mutex(State())
+    private static let pendingCommands = PendingCommands()
     private let channel: Channel
     init(channel: Channel) { self.channel = channel }
     public var isActive: Bool { state.withLock { $0.active } }
+    // Reserve before capturing a frame on the main queue, across all casting sessions.
+    public func enqueueCommand(frame: NVAFrame, processor: @escaping @MainActor @Sendable () -> Void) {
+        let size = frame.body.utf8.count + frame.action.utf8.count + frame.command.utf8.count
+        guard isActive else { return }
+        guard Self.pendingCommands.reserve(bytes: size) else { finish(); return }
+        DispatchQueue.main.async { [self] in
+            defer { Self.pendingCommands.release(bytes: size) }
+            guard isActive else { return }
+            processor()
+        }
+    }
     public func finish() {
         let close = state.withLock { value in
             let wasActive = value.active
@@ -122,17 +156,35 @@ public struct NVAConfiguration: Sendable {
     }
 }
 
-final class NVAHandler: ChannelInboundHandler {
+final class NVAHandler: ChannelDuplexHandler {
     typealias InboundIn = ByteBuffer
+    typealias OutboundIn = ByteBuffer
     private let session: NVASession
     private let configuration: NVAConfiguration
     private var bytes = ByteBufferAllocator().buffer(capacity: 1024)
-    init(channel: Channel, configuration: NVAConfiguration) {
+    private let idleTimeout: TimeAmount
+    private var deadline: Scheduled<Void>?
+    init(channel: Channel, configuration: NVAConfiguration, idleTimeout: TimeAmount = .seconds(120)) {
         self.session = NVASession(channel: channel); self.configuration = configuration
+        self.idleTimeout = idleTimeout
     }
-    func handlerAdded(context: ChannelHandlerContext) { configuration.didConnect?(session) }
+    private func resetDeadline(context: ChannelHandlerContext) {
+        deadline?.cancel()
+        let session = session
+        deadline = context.eventLoop.scheduleTask(in: idleTimeout) { session.finish() }
+    }
+    func handlerAdded(context: ChannelHandlerContext) {
+        resetDeadline(context: context)
+        configuration.didConnect?(session)
+    }
+    func handlerRemoved(context: ChannelHandlerContext) { deadline?.cancel(); deadline = nil }
+    func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
+        resetDeadline(context: context)
+        context.write(data, promise: promise)
+    }
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         var input = unwrapInboundIn(data)
+        if input.readableBytes > 0 { resetDeadline(context: context) }
         guard bytes.readableBytes + input.readableBytes <= 1_049_088 else { session.finish(); return }
         bytes.writeBuffer(&input)
         do {
@@ -144,6 +196,7 @@ final class NVAHandler: ChannelInboundHandler {
         } catch { session.finish() }
     }
     func channelInactive(context: ChannelHandlerContext) {
+        deadline?.cancel(); deadline = nil
         session.finish(); configuration.didDisconnect?(session); context.fireChannelInactive()
     }
     func errorCaught(context: ChannelHandlerContext, error: Error) { session.finish() }

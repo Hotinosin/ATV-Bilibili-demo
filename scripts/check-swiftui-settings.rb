@@ -5,12 +5,15 @@ root = File.expand_path('..', __dir__)
 source = File.read("#{root}/BilibiliLive/Module/Personal/SettingsViewController.swift")
 models = source[/    final class SectionModel:.*?(?=    private var sections:)/m]
 views = source[/private struct SettingsScreen:.*?(?=extension FeedDisplayStyle)/m]
+fade = File.read("#{root}/BilibiliLive/Component/View/CommentListView.swift")[/extension View \{.*?(?=\n@MainActor)/m]
 builder = File.read("#{root}/BilibiliLive/Vendor/ArrayBuilder.swift")
 abort 'FAIL: actual SwiftUI settings source missing' unless models && views
 swift = <<~SWIFT
   import UIKit
   import SwiftUI
   #{builder}
+  let EVENT_COLLECTION_TO_TOP = Notification.Name("fixture.top")
+  #{fade}
   @MainActor final class SettingsViewController {
       #{models}
   }
@@ -25,7 +28,7 @@ swift = <<~SWIFT
           toggle.isToggle = true
           let action = SettingsViewController.CellModel(title: "Quality", desp: "1080p", action: nil)
           let section = SettingsViewController.SectionModel(title: "General") { toggle; action }
-          let host = UIHostingController(rootView: SettingsScreen(sections: [section]))
+          let host = UIHostingController(rootView: SettingsScreen(sections: [section], onMenu: {}))
           host.loadViewIfNeeded()
           host.view.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
           host.view.setNeedsLayout()

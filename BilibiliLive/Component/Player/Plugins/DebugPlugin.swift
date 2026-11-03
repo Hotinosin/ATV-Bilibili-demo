@@ -7,9 +7,33 @@
 
 import AVKit
 import UIKit
+import SwiftUI
+
+@MainActor
+private final class DebugOverlayState: ObservableObject {
+    @Published var text = ""
+}
+
+private struct DebugOverlayView: View {
+    @ObservedObject var state: DebugOverlayState
+
+    var body: some View {
+        Text(state.text)
+            .font(.system(size: 26))
+            .foregroundStyle(.white)
+            .lineLimit(nil)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(.black.opacity(0.8))
+            .allowsHitTesting(false)
+            .accessibilityIdentifier("player.debugOverlay")
+    }
+}
 
 class DebugPlugin: NSObject, CommonPlayerPlugin {
-    private var debugView: UILabel?
+    private let displayState = DebugOverlayState()
+    private var debugHost: UIHostingController<DebugOverlayView>?
     private weak var containerView: UIView?
     private var debugTimer: Timer?
     private weak var player: AVPlayer?
@@ -55,36 +79,44 @@ class DebugPlugin: NSObject, CommonPlayerPlugin {
 
     isolated deinit {
         debugTimer?.invalidate()
+        removeDebugOverlay()
     }
 
     func playerWillCleanUp(playerVC: AVPlayerViewController) {
         stopDebug()
-        debugView?.removeFromSuperview()
-        debugView = nil
+        removeDebugOverlay()
+        containerView = nil
         player = nil
     }
 
     private func startDebug() {
         guard !debugEnable else { return }
-        if debugView == nil {
-            debugView = UILabel()
-            debugView?.backgroundColor = UIColor.black.withAlphaComponent(0.8)
-            debugView?.textColor = UIColor.white
-            containerView?.addSubview(debugView!)
-            debugView?.numberOfLines = 0
-            debugView?.font = UIFont.systemFont(ofSize: 26)
-            debugView?.snp.makeConstraints { make in
+        if debugHost == nil {
+            guard let container = containerView else { return }
+            var responder: UIResponder? = container
+            while let current = responder, !(current is UIViewController) { responder = current.next }
+            guard let owner = responder as? UIViewController else { return }
+            let host = UIHostingController(rootView: DebugOverlayView(state: displayState))
+            host.safeAreaRegions = []
+            host.sizingOptions = .intrinsicContentSize
+            host.view.backgroundColor = .clear
+            host.view.isUserInteractionEnabled = false
+            owner.addChild(host)
+            container.addSubview(host.view)
+            host.view.snp.makeConstraints { make in
                 make.top.equalToSuperview().offset(12)
                 make.right.equalToSuperview().offset(-12)
                 make.width.equalTo(800)
             }
+            host.didMove(toParent: owner)
+            debugHost = host
         }
-        debugView?.isHidden = false
+        debugHost?.view.isHidden = false
         debugTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             // Scheduled on the main run loop by this main-actor method.
             MainActor.assumeIsolated {
                 let info = self?.fetchDebugInfo()
-                self?.debugView?.text = info
+                self?.displayState.text = info ?? ""
             }
         }
     }
@@ -92,7 +124,14 @@ class DebugPlugin: NSObject, CommonPlayerPlugin {
     private func stopDebug() {
         debugTimer?.invalidate()
         debugTimer = nil
-        debugView?.isHidden = true
+        debugHost?.view.isHidden = true
+    }
+
+    private func removeDebugOverlay() {
+        debugHost?.willMove(toParent: nil)
+        debugHost?.view.removeFromSuperview()
+        debugHost?.removeFromParent()
+        debugHost = nil
     }
 
     private func fetchDebugInfo() -> String {

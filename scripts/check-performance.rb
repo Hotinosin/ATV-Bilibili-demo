@@ -1,20 +1,26 @@
 require 'open3'
 
 root = File.expand_path('..', __dir__)
-feed = File.read("#{root}/BilibiliLive/Component/Feed/FeedCollectionViewController.swift")
-body = feed[/var seen = Set\(replacing \? \[\] : _displayData\).*?\n        if displayData.count/m]
-abort 'FAIL: incremental deduplication is missing' unless body
+feed = File.read("#{root}/BilibiliLive/Component/Feed/FeedGridState.swift")
+body = feed[/        let additions = uniqueItems.*?\n        if displayData.count/m]
+unique = feed[/    private func uniqueItems.*?(?=    private func rebuildRanks)/m]
+abort 'FAIL: incremental deduplication is missing' unless body && unique
 body = body.sub(/\n        if displayData.count\z/, '')
 swift = <<~SWIFT
+  typealias DisplayData = Int
   struct AnyDispplayData: Hashable {
       let data: Int
   }
-  var _displayData = [1, 2].map { AnyDispplayData(data: $0) }
+  func uiKey(for item: AnyDispplayData) -> AnyDispplayData { item }
+  #{unique.sub('private func', 'func').gsub('any DisplayData', 'DisplayData')}
+  var items = [1, 2].map { AnyDispplayData(data: $0) }
   let displayData = [2, 3, 3, 4]
   let replacing = false
   var finished = false
+  var isLoading = true
+  func resetAfterReplacement() {}
   #{body}
-  assert(_displayData.map { $0.data } == [1, 2, 3, 4])
+  assert(items.map { $0.data } == [1, 2, 3, 4])
   print("PASS: existing and intra-page duplicates removed in stable order")
 SWIFT
 output, status = Open3.capture2e('swift', '-module-cache-path', '/tmp/atv-performance-check-cache', '-', stdin_data: swift)

@@ -5,7 +5,6 @@
 //  Created by yicheng on 2021/4/5.
 //
 
-import Kingfisher
 import SnapKit
 import SwiftUI
 import TVUIKit
@@ -51,30 +50,6 @@ struct DisplayOverlay {
     }
 }
 
-@MainActor
-struct FeedHeaderConfig {
-    let elementKind: String
-    let estimatedHeight: CGFloat
-    let viewProvider: @MainActor (UICollectionView, String, IndexPath) -> UICollectionReusableView?
-
-    init<T: UICollectionReusableView>(
-        viewType: T.Type,
-        estimatedHeight: CGFloat = 44,
-        configure: @escaping @MainActor (T, IndexPath) -> Void
-    ) {
-        elementKind = String(describing: viewType)
-        self.estimatedHeight = estimatedHeight
-
-        let registration = UICollectionView.SupplementaryRegistration<T>(elementKind: elementKind) { view, _, indexPath in
-            configure(view, indexPath)
-        }
-
-        viewProvider = { collectionView, _, indexPath in
-            collectionView.dequeueConfiguredReusableSupplementary(using: registration, for: indexPath)
-        }
-    }
-}
-
 struct AnyDispplayData: Hashable, Sendable {
     let data: any DisplayData
 
@@ -91,432 +66,353 @@ struct AnyDispplayData: Hashable, Sendable {
 }
 
 class FeedCollectionViewController: UIViewController {
-    var collectionView: UICollectionView!
+    private(set) var selectedThumbnailFrame: CGRect?
+    private let state = FeedGridState()
+    private let viewModel = BannerViewModel()
+    private var host: UIHostingController<FeedGridScreen>?
+    private var bannerTask: Task<Void, Never>?
 
-    private enum Section: CaseIterable {
-        case main
-        case oldRecommendations
+    var identityProvider: ((AnyDispplayData) -> FeedUIKey)? {
+        get { state.identityProvider }
+        set { state.identityProvider = newValue }
     }
 
-    private var coverViewIsShowing = false
-
-    var styleOverride: FeedDisplayStyle?
-    var reservesSidebarSpace = false
+    var styleOverride: FeedDisplayStyle? {
+        get { state.styleOverride }
+        set { state.styleOverride = newValue }
+    }
+    var showHeader: Bool {
+        get { state.showHeader }
+        set { state.showHeader = newValue }
+    }
+    var headerText: String {
+        get { state.headerText }
+        set { state.headerText = newValue }
+    }
+    var oldRecommendationsStartIndex: Int? {
+        get { state.oldRecommendationsStartIndex }
+        set { state.oldRecommendationsStartIndex = newValue }
+    }
+    var contentInset: UIEdgeInsets {
+        get { state.contentInset }
+        set { state.contentInset = newValue }
+    }
+    var loadMore: (() -> Void)? {
+        get { state.loadMore }
+        set { state.loadMore = newValue }
+    }
+    var finished: Bool {
+        get { state.finished }
+        set { state.finished = newValue }
+    }
+    var pageSize: Int {
+        get { state.pageSize }
+        set { state.pageSize = newValue }
+    }
+    var displayDatas: [any DisplayData] {
+        get { state.items.map { $0.data } }
+        set { state.replace(displayData: newValue) }
+    }
+    var overlayMessage: String? {
+        get { state.overlayMessage }
+        set { state.overlayMessage = newValue }
+    }
     var didSelect: ((any DisplayData) -> Void)?
     var didLongPress: ((any DisplayData) -> Void)?
-    var loadMore: (() -> Void)?
-    var finished = false
-    var pageSize = 20
-    var showHeader: Bool = true
-    var headerText = ""
-    var oldRecommendationsStartIndex: Int?
-    var customHeaderConfig: FeedHeaderConfig?
-    var coverViewHeight = 500.0
-    let collectionEdgeInsetTop = 40.0
-    var isShowCove = false
-
-    var nextFocusedIndexPath: IndexPath?
-
-    let bgImageView = UIImageView()
-
     var backMenuAction: (() -> Void)?
     var didUpdateFocus: (() -> Void)?
+    var onFocusedData: ((any DisplayData) -> Void)?
     var isShowTopCover: (() -> Bool)?
-    var isToToped: ((_ isTop: Bool) -> Void)?
-
+    var isToToped: ((Bool) -> Void)?
     var didSelectToLastLeft: (() -> Void)?
-    private var beforeSeleteIndex: IndexPath?
 
-    private let viewModel = BannerViewModel()
-    private var bannerSwiftUIView: BannerView?
-    private var bannerUIView: UIView?
-    private let animationOffSet = -200.0
-    private let animateTime = 0.8
+    deinit { bannerTask?.cancel() }
 
-    var displayDatas: [any DisplayData] {
-        set {
-            _displayData = newValue.map { AnyDispplayData(data: $0) }.uniqued()
-            finished = false
-        }
-        get {
-            _displayData.map { $0.data }
-        }
+    override var preferredFocusEnvironments: [UIFocusEnvironment] {
+        host.map { [$0.view] } ?? super.preferredFocusEnvironments
     }
 
-    private var _displayData = [AnyDispplayData]() {
-        didSet {
-            var snapshot = NSDiffableDataSourceSnapshot<Section, AnyDispplayData>()
-            if let start = oldRecommendationsStartIndex, start > 0, start < _displayData.count {
-                snapshot.appendSections([.main, .oldRecommendations])
-                snapshot.appendItems(Array(_displayData[..<start]), toSection: .main)
-                snapshot.appendItems(Array(_displayData[start...]), toSection: .oldRecommendations)
-            } else {
-                snapshot.appendSections([.main])
-                snapshot.appendItems(_displayData, toSection: .main)
-            }
-            dataSource.apply(snapshot)
-        }
-    }
-
-    private var isLoading = false
-
-    typealias DisplayCellRegistration = UICollectionView.CellRegistration<FeedCollectionViewCell, AnyDispplayData>
-    private lazy var dataSource = makeDataSource()
-
-    // MARK: - Public
-
-    deinit {
-        print("🧹 FeedCollectionViewController deinitialized")
-    }
-    
     func show(in vc: UIViewController) {
         vc.addChild(self)
         vc.view.addSubview(view)
         view.makeConstraintsToBindToSuperview()
         didMove(toParent: vc)
-        vc.setContentScrollView(collectionView)
     }
 
-    func appendData(displayData: [any DisplayData], replacing: Bool = false) {
-        isLoading = false
-        var seen = Set(replacing ? [] : _displayData)
-        let additions = displayData.map { AnyDispplayData(data: $0) }.filter { seen.insert($0).inserted }
-        if replacing {
-            finished = false
-            _displayData = additions
-        } else if !additions.isEmpty {
-            _displayData.append(contentsOf: additions)
-        }
-        if displayData.count < pageSize - 5 || displayData.count == 0 {
-            finished = true
-            return
-        }
+    func setHeader<V: View>(_ header: V) { state.header = AnyView(header) }
+    func finishLoading() { state.finishLoading() }
 
-        if _displayData.count < 12 {
-            isLoading = true
-            loadMore?()
-        }
+    func appendData(displayData: [any DisplayData], replacing: Bool = false) {
+        state.appendData(displayData: displayData, replacing: replacing)
     }
 
     func reloadData() {
-        guard isShowTopCover?() ?? false else { return }
-        Task {
-            do {
-                try await viewModel.loadFavList()
-            } catch {
-                Logger.warn(error)
-            }
+        guard state.hasBanner, bannerTask == nil else { return }
+        bannerTask = Task { [weak self] in
+            guard let self else { return }
+            defer { bannerTask = nil }
+            do { try await viewModel.loadFavList() }
+            catch { if !Task.isCancelled { Logger.warn(error) } }
         }
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-
-//        背景图
-        view.addSubview(bgImageView)
-        bgImageView.snp.makeConstraints { make in
-            make.left.right.bottom.equalToSuperview()
-            make.top.equalToSuperview().offset(-60)
+        state.hasBanner = isShowTopCover?() ?? false
+        viewModel.focusedBannerButton = { [weak self] in self?.isToToped?(true) }
+        viewModel.overMoveLeft = { [weak self] in self?.didSelectToLastLeft?() }
+        viewModel.playAction = { [weak self] data in
+            let player = VideoPlayerViewController(playInfo: PlayInfo(aid: data.id, cid: data.cid, epid: 0, coverURL: data.pic))
+            self?.present(player, animated: true)
         }
-        bgImageView.setBlurEffectView()
-
-        if isShowTopCover?() ?? false {
-            // 顶部大图
-            let bannerSwiftUIView = BannerView(viewModel: viewModel)
-            self.bannerSwiftUIView = bannerSwiftUIView
-            viewModel.focusedBannerButton = { [weak self] in
-                guard let self = self else { return }
-                resetTopView()
-            }
-
-            viewModel.overMoveLeft = { [weak self] in
-                guard let self = self else { return }
-                didSelectToLastLeft?()
-            }
-
-            viewModel.playAction = { [weak self] data in
-                guard let self = self else { return }
-                let player = VideoPlayerViewController(playInfo: PlayInfo(aid: data.id, cid: data.cid, epid: 0, coverURL: data.pic))
-                self.present(player, animated: true)
-            }
-
-            viewModel.detailAction = { [weak self] data in
-                guard let self = self else { return }
-                let detailVC = VideoDetailViewController.create(aid: data.id, cid: data.cid, coverURL: data.pic)
-                detailVC.present(from: self)
-            }
-            // 创建 UIHostingController
-            let hostingController = UIHostingController(rootView: bannerSwiftUIView)
-            // 获取 hostingController 的 view
-            bannerUIView = hostingController.view
-            bannerUIView?.translatesAutoresizingMaskIntoConstraints = false
-
-            if let bannerUIView = bannerUIView {
-                view.addSubview(bannerUIView)
-                bannerUIView.snp.makeConstraints { make in
-                    make.left.right.equalToSuperview()
-                    make.top.equalToSuperview()
-                    make.height.equalTo(1080)
+        viewModel.detailAction = { [weak self] data in
+            guard let self else { return }
+            VideoDetailViewController.create(aid: data.id, cid: data.cid, coverURL: data.pic).present(from: self)
+        }
+        let host = UIHostingController(rootView: FeedGridScreen(
+            state: state, banner: viewModel,
+            onSelect: { [weak self] item, frame in
+                self?.selectedThumbnailFrame = frame
+                self?.didSelect?(item)
+            },
+            onLongPress: { [weak self] in self?.didLongPress?($0) },
+            onFocus: { [weak self] in
+                self?.didUpdateFocus?()
+                if let self, let item = self.state.focusTarget { self.onFocusedData?(item.data) }
+                self?.isToToped?(false)
+            },
+            onLeftEdge: { [weak self] in
+                guard let self else { return }
+                if let didSelectToLastLeft { didSelectToLastLeft() }
+                else { NotificationCenter.default.post(name: EVENT_COLLECTION_TO_SHOW_MENU, object: nil) }
+            }, onTopEdge: { [weak self] in
+                var container = self?.parent
+                while let current = container {
+                    if let segment = current as? SegmentViewController {
+                        segment.focusTopTabs()
+                        return
+                    }
+                    container = current.parent
                 }
             }
-
-            // 内容
-            collectionView = UICollectionView(frame: .zero, collectionViewLayout: makeCollectionViewLayout())
-            view.addSubview(collectionView)
-            collectionView.snp.makeConstraints { make in
-                make.left.right.equalToSuperview()
-                make.top.equalTo(bannerUIView!.snp.bottom).offset(animationOffSet)
-                make.height.equalTo(1120)
-            }
-            collectionView.contentInset = UIEdgeInsets(top: collectionEdgeInsetTop, left: 0, bottom: 0, right: 0)
-
-            Task {
-                do {
-                    try await viewModel.loadFavList()
-                } catch {
-                    Logger.warn(error)
-                }
-            }
-
-        } else {
-            // 内容
-            collectionView = UICollectionView(frame: .zero, collectionViewLayout: makeCollectionViewLayout())
-            view.addSubview(collectionView)
-            collectionView.snp.makeConstraints { make in
-                make.edges.equalToSuperview()
-            }
-            collectionView.contentInset = UIEdgeInsets(top: collectionEdgeInsetTop, left: 0, bottom: 0, right: 0)
-        }
-
-        collectionView.dataSource = dataSource
-        collectionView.delegate = self
-        collectionView.backgroundColor = .clear
-
-        NotificationCenter.default.addObserver(forName: EVENT_COLLECTION_TO_TOP, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.handleMenuPress() }
-        }
+        ))
+        self.host = host
+        host.safeAreaRegions = []
+        addChild(host)
+        view.addSubview(host.view)
+        host.view.makeConstraintsToBindToSuperview()
+        host.view.backgroundColor = .clear
+        host.didMove(toParent: self)
+        NotificationCenter.default.addObserver(self, selector: #selector(handleMenuPress),
+                                               name: EVENT_COLLECTION_TO_TOP, object: nil)
     }
 
-    func handleMenuPress() {
-        if collectionView.contentOffset.y > 100 {
+    @objc func handleMenuPress() {
+        guard isViewLoaded, view.window != nil else { return }
+        if state.scrollOffset > 100 {
             scrollPositionToTop()
-        } else if collectionView.contentOffset.y == -collectionEdgeInsetTop
-            && isShowTopCover?() ?? false
-            && viewModel.offsetY != 0 {
+        } else if state.hasBanner {
             resetTopView()
         } else {
             NotificationCenter.default.post(name: EVENT_COLLECTION_TO_SHOW_MENU, object: nil)
         }
     }
 
-    // MARK: - Private
-
-    private func makeCollectionViewLayout() -> UICollectionViewLayout {
-        UICollectionViewCompositionalLayout {
-            [weak self] index, environment in
-            self?.makeGridLayoutSection(isOldRecommendations: index == 1, availableWidth: environment.container.effectiveContentSize.width)
-        }
+    func scrollPositionToTop() { state.scrollToTop(focusFirst: true) }
+    @discardableResult
+    func returnToContentTopIfNeeded() -> Bool {
+        guard state.scrollOffset > 100 else { return false }
+        if state.hasBanner { resetTopView() }
+        else { scrollPositionToTop() }
+        return true
     }
-
-    private func makeGridLayoutSection(isOldRecommendations: Bool, availableWidth: CGFloat) -> NSCollectionLayoutSection {
-        let style = styleOverride ?? Settings.displayStyle
-
-        // top
-        let item = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(
-            widthDimension: .fractionalWidth(style.fractionalWidth),
-
-            heightDimension: .fractionalHeight(1)
-
-        ))
-        let hSpacing = style.hSpacing
-        item.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: hSpacing, bottom: 0, trailing: hSpacing)
-        let baseSpacing: CGFloat = reservesSidebarSpace ? 34 : 0
-        let coverWidth = max(0, (availableWidth - baseSpacing) / CGFloat(style.feedColCount) - hSpacing * 2)
-        let rowHeight = ceil(coverWidth * 9 / 16 + 14 + style.titleFont.lineHeight * 2 + 6 + style.upFont.lineHeight)
-
-        let group = NSCollectionLayoutGroup.horizontal(layoutSize: NSCollectionLayoutSize(
-            widthDimension: .fractionalWidth(1),
-            heightDimension: .absolute(rowHeight)
-        ), repeatingSubitem: item, count: style.feedColCount)
-
-        let vSpacing = style.vSpacing
-
-        group.edgeSpacing = NSCollectionLayoutEdgeSpacing(leading: .fixed(baseSpacing), top: .fixed(vSpacing), trailing: .fixed(0), bottom: .fixed(vSpacing))
-
-        // section
-        let section = NSCollectionLayoutSection(group: group)
-        if baseSpacing > 0 {
-            section.contentInsets = NSDirectionalEdgeInsets(top: baseSpacing, leading: 0, bottom: 0, trailing: 0)
-        }
-
-        if showHeader || isOldRecommendations {
-            let headerHeight = isOldRecommendations ? 64 : (customHeaderConfig?.estimatedHeight ?? 44)
-            let headerKind = isOldRecommendations ? TitleSupplementaryView.reuseIdentifier : (customHeaderConfig?.elementKind ?? TitleSupplementaryView.reuseIdentifier)
-            let titleSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0),
-                                                   heightDimension: .estimated(headerHeight))
-            let titleSupplementary = NSCollectionLayoutBoundarySupplementaryItem(
-                layoutSize: titleSize,
-                elementKind: headerKind,
-                alignment: .top
-            )
-            section.boundarySupplementaryItems = [titleSupplementary]
-        }
-
-        return section
+    func focusCurrentItem(key: FeedUIKey? = nil) {
+        state.lastFocusedKey = key ?? state.lastFocusedKey
+        state.focusRequest += 1
     }
+    func resetScrollPosition() { state.scrollToTop(focusFirst: false) }
 
-    private func makeDataSource() -> UICollectionViewDiffableDataSource<Section, AnyDispplayData> {
-        let dataSource = UICollectionViewDiffableDataSource<Section, AnyDispplayData>(collectionView: collectionView, cellProvider: makeCellRegistration().cellProvider)
-
-        let supplementaryRegistration = UICollectionView.SupplementaryRegistration<TitleSupplementaryView>(elementKind: TitleSupplementaryView.reuseIdentifier) {
-            [weak self] supplementaryView, _, indexPath in
-            guard let self else { return }
-            let isOldRecommendations = indexPath.section == 1
-            supplementaryView.label.text = isOldRecommendations ? "以下是旧推荐" : self.headerText
-            supplementaryView.separatorLine.isHidden = !isOldRecommendations
-        }
-
-        dataSource.supplementaryViewProvider = { [weak self] collectionView, kind, indexPath in
-            guard let self else { return nil }
-            if indexPath.section == 0, let customConfig = self.customHeaderConfig, kind == customConfig.elementKind {
-                return customConfig.viewProvider(collectionView, kind, indexPath)
-            }
-            return collectionView.dequeueConfiguredReusableSupplementary(
-                using: supplementaryRegistration, for: indexPath
-            )
-        }
-
-        return dataSource
-    }
-
-    private func makeCellRegistration() -> DisplayCellRegistration {
-        DisplayCellRegistration { [weak self] cell, index, displayData in
-            cell.styleOverride = self?.styleOverride
-            cell.setup(data: displayData.data, indexPath: index)
-            cell.onLongPress = { [weak self] in
-                self?.didLongPress?(displayData.data)
-            }
-        }
-    }
-
-    func scrollPositionToTop() {
-        let indexPath = IndexPath(item: 0, section: 0)
-//            collectionView.scrollToItem(at: indexPath, at: .top, animated: true)
-//            collectionView.setContentOffset(CGPoint(x: 0, y: -collectionEdgeInsetTop), animated: true)
-        collectionView.selectItem(at: indexPath, animated: true, scrollPosition: .top)
-        collectionView.reloadData()
+    func resetTopView() {
+        state.scrollToTop(focusFirst: false)
+        viewModel.offsetY = 0
+        viewModel.resetFouce += 1
+        isToToped?(true)
     }
 }
 
-extension FeedCollectionViewController: UICollectionViewDelegate {
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        if let data = dataSource.itemIdentifier(for: indexPath) {
-            didSelect?(data.data)
-        }
-    }
+struct FeedGridScreen: View {
+    @ObservedObject var state: FeedGridState
+    @ObservedObject var banner: BannerViewModel
+    let onSelect: (any DisplayData, CGRect?) -> Void
+    let onLongPress: (any DisplayData) -> Void
+    let onFocus: () -> Void
+    let onLeftEdge: () -> Void
+    let onTopEdge: () -> Void
+    @FocusState private var focused: FeedUIKey?
+    @State private var cardFrames: [FeedUIKey: CGRect] = [:]
 
-    func indexPathForPreferredFocusedView(in collectionView: UICollectionView) -> IndexPath? {
-        let indexPath = IndexPath(item: 0, section: 0)
-        if let data = dataSource.itemIdentifier(for: indexPath), bgImageView.image == nil {
-            bgImageView.kf.setImage(with: data.data.pic, options: [.onlyLoadFirstFrame, .processor(DownsamplingImageProcessor(size: CGSize(width: 640, height: 360)))])
-        }
-
-        return indexPath
-    }
-
-    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        guard _displayData.count > 0 else { return }
-        if let data = dataSource.itemIdentifier(for: indexPath), bgImageView.image == nil {
-            bgImageView.kf.setImage(with: data.data.pic, options: [.onlyLoadFirstFrame, .processor(DownsamplingImageProcessor(size: CGSize(width: 640, height: 360)))])
-        }
-        guard dataSource.itemIdentifier(for: indexPath) == _displayData.last, !isLoading, !finished else {
-            return
-        }
-        isLoading = true
-        loadMore?()
-    }
-
-    func scrollViewWillBeginDecelerating(_ scrollView: UIScrollView) {
-        collectionView.visibleCells.compactMap { $0 as? BLMotionCollectionViewCell }.forEach { cell in
-            cell.updateTransform()
-        }
-    }
-
-    func collectionView(_ collectionView: UICollectionView, didUpdateFocusIn context: UICollectionViewFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
-        print("didUpdateFocusIn")
-
-        if let indexPath = context.nextFocusedIndexPath {
-            if let indexPath = nextFocusedIndexPath {
-                let cell = collectionView.cellForItem(at: indexPath)
-                if let cell = cell as? FeedCollectionViewCell {
-//                    cell.infoView.isHidden = true
-                    cell.infoView.alpha = 0.7
-                }
-            }
-
-            let cell = collectionView.cellForItem(at: indexPath)
-            if let cell = cell as? FeedCollectionViewCell {
-//                cell.infoView.isHidden = false
-                cell.infoView.alpha = 1
-            }
-
-            if isShowTopCover?() ?? false {
-                // 当前 item 是最左边？
-                let style = styleOverride ?? Settings.displayStyle
-                if (indexPath.row + 1) > style.feedColCount {
-                    // 第二行把上面的全部隐藏
-                    UIView.animate(springDuration: animateTime, bounce: 0.1) {
-                        bannerUIView?.snp.updateConstraints { make in
-                            make.top.equalToSuperview().offset(-1110)
-                        }
-
-                        collectionView.snp.updateConstraints { make in
-                            make.top.equalTo(bannerUIView!.snp.bottom).offset(-10)
-                        }
-                        view.layoutIfNeeded()
-                    }
-
-                    isToToped?(false)
-                } else {
-                    // 第一行
-                    BLAfter(afterTime: 0.0) {
-                        self.viewModel.offsetY = 130
-                        UIView.animate(springDuration: self.animateTime, bounce: 0.1) {
-                            self.bannerUIView?.snp.updateConstraints { make in
-                                make.top.equalToSuperview().offset(-820)
+    var body: some View {
+        GeometryReader { geometry in
+            let style = state.styleOverride ?? Settings.displayStyle
+            let leadingInset = max(60, state.contentInset.left)
+            let trailingInset = max(60, state.contentInset.right)
+            let topInset = state.hasBanner ? state.contentInset.top : max(96, state.contentInset.top)
+            let bottomInset = max(60, state.contentInset.bottom)
+            let width = max(1, (geometry.size.width - leadingInset - trailingInset) / CGFloat(style.feedColCount) - style.hSpacing * 2)
+            ZStack {
+                FeedGridBackground(url: state.backgroundURL)
+                    .ignoresSafeArea().allowsHitTesting(false)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            Color.clear.frame(height: 0).id("feed.top")
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            if state.hasBanner {
+                                BannerView(viewModel: banner).frame(height: 1080)
                             }
-                            collectionView.snp.updateConstraints { make in
-                                if let bannerUIView = self.bannerUIView {
-                                    make.top.equalTo(bannerUIView.snp.bottom).offset(0)
+                            if state.showHeader {
+                                if let header = state.header {
+                                    header.padding(.horizontal, style.hSpacing).padding(.vertical, 8)
+                                } else if !state.headerText.isEmpty {
+                                    Text(state.headerText).font(.system(size: 30, weight: .semibold))
+                                        .padding(.horizontal, style.hSpacing).padding(.bottom, 12)
                                 }
                             }
-                            self.view.layoutIfNeeded()
+                            grid(state.newItems, width: width, style: style)
+                            if !state.oldItems.isEmpty {
+                                HStack(spacing: 20) {
+                                    Rectangle().frame(height: 1)
+                                    Text("以下是旧推荐").font(.system(size: 26))
+                                    Rectangle().frame(height: 1)
+                                }
+                                .foregroundStyle(.white.opacity(0.6)).padding(.horizontal, style.hSpacing)
+                                .frame(height: 64)
+                                grid(state.oldItems, width: width, style: style)
+                            }
+                        }
+                        .padding(.leading, leadingInset)
+                        .padding(.trailing, trailingInset)
+                        .padding(.top, topInset)
+                        .padding(.bottom, bottomInset + style.vSpacing)
                         }
                     }
-                    isToToped?(false)
+                    .accessibilityIdentifier("feed.grid")
+                    .scrollViewportFade()
+                    .accessibilityValue(String(state.items.count))
+                    .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                        max(0, geometry.contentOffset.y + geometry.contentInsets.top)
+                    } action: { _, value in
+                        state.scrollOffset = value
+                    }
+                    .onChange(of: state.scrollRequest) { _, _ in
+                        let request = state.scrollRequest
+                        Task { @MainActor in
+                            // Wait for replacement cells to enter the layout before restoring focus.
+                            await Task.yield()
+                            guard request == state.scrollRequest else { return }
+                            focused = nil
+                            proxy.scrollTo("feed.top", anchor: .top)
+                            if state.focusFirstOnScroll { focused = state.items.first.map { state.uiKey(for: $0) } }
+                        }
+                    }
+                    .onChange(of: state.focusRequest) { _, _ in
+                        let target = state.focusTarget
+                        if let target {
+                            proxy.scrollTo(state.uiKey(for: target), anchor: .center)
+                            focused = state.uiKey(for: target)
+                        }
+                    }
                 }
             }
-
-            // 焦点在第二行
-            nextFocusedIndexPath = indexPath
-  
+            .onChange(of: focused) { _, item in
+                if let item {
+                    state.lastFocusedKey = item
+                    onFocus()
+                }
+            }
+            .onChange(of: state.items.map { state.uiKey(for: $0) }) { _, keys in
+                let validKeys = Set(keys)
+                cardFrames = cardFrames.filter { validKeys.contains($0.key) }
+            }
+            .overlay {
+                if let message = state.overlayMessage {
+                    Text(message).font(.system(size: 28, weight: .medium))
+                        .multilineTextAlignment(.center).padding(40).allowsHitTesting(false)
+                }
+            }
         }
     }
 
-    func resetTopView() {
-        if bannerUIView?.superview != nil {
-            UIView.animate(springDuration: animateTime, bounce: 0.1) {
-                self.bannerUIView?.snp.updateConstraints { make in
-                    make.top.equalToSuperview()
-                }
-                self.collectionView.snp.updateConstraints { make in
-                    make.top.equalTo(self.bannerUIView!.snp.bottom).offset(self.animationOffSet)
-                }
-                self.view.layoutIfNeeded()
+    private func grid(_ items: ArraySlice<AnyDispplayData>, width: CGFloat, style: FeedDisplayStyle) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(width), spacing: style.hSpacing * 2), count: style.feedColCount), spacing: style.vSpacing * 2) {
+            ForEach(items.map { FeedUIEntry(uiKey: state.uiKey(for: $0), value: $0) }, id: \.uiKey) { entry in
+                let item = entry.value
+                let rank = state.rank(for: item)
+                let localIndex = rank - (items.first.map { state.rank(for: $0) } ?? rank)
+                Button { onSelect(item.data, cardFrames[entry.uiKey]) } label: { Text(item.data.title) }
+                    .buttonStyle(FeedGridCardStyle(data: item.data, width: width, rank: state.rank(for: item), style: style))
+                    .onGeometryChange(for: CGRect.self) { geometry in
+                        let frame = geometry.frame(in: .global)
+                        return CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.width * 9 / 16)
+                    } action: { cardFrames[entry.uiKey] = $0 }
+                    .id(entry.uiKey)
+                    .focused($focused, equals: entry.uiKey)
+                    .accessibilityIdentifier(accessibilityIdentifier(for: entry.uiKey, rank: rank))
+                    .accessibilityLabel(item.data.title)
+                    .onMoveCommand { direction in
+                        if direction == .left, localIndex % style.feedColCount == 0 { onLeftEdge() }
+                        if direction == .up, localIndex < style.feedColCount,
+                           items.first == state.items.first,
+                           !(state.showHeader && (state.header != nil || !state.headerText.isEmpty)),
+                           !state.hasBanner { onTopEdge() }
+                    }
+                    .onLongPressGesture { onLongPress(item.data) }
+                    .onAppear { state.requestMore(for: item) }
+                    .onDisappear { cardFrames.removeValue(forKey: entry.uiKey) }
             }
         }
-        viewModel.offsetY = 0
-        isToToped?(true)
+        .padding(.horizontal, style.hSpacing)
+        .padding(.vertical, style.vSpacing)
+    }
+
+    private func accessibilityIdentifier(for key: FeedUIKey, rank: Int) -> String {
+        switch key {
+        case .value: return "feed.item.\(rank)"
+        case let .historyVideo(aid, cid): return "feed.history.video.\(aid).cid.\(cid.map(String.init) ?? "none")"
+        case let .historyEpisode(epid): return "feed.history.episode.\(epid)"
+        }
+    }
+}
+
+private struct FeedUIEntry {
+    let uiKey: FeedUIKey
+    let value: AnyDispplayData
+}
+
+private struct FeedGridCardStyle: ButtonStyle {
+    let data: any DisplayData
+    let width: CGFloat
+    let rank: Int
+    let style: FeedDisplayStyle
+    @Environment(\.isFocused) private var focused
+
+    func makeBody(configuration: Configuration) -> some View {
+        FeedCardView(data: data, width: width, focused: focused, rank: rank, style: style)
+    }
+}
+
+private struct FeedGridBackground: View {
+    let url: URL?
+
+    var body: some View {
+        GeometryReader { geometry in
+            CachedRemoteImage(url: url, downsampleSize: CGSize(width: 640, height: 360),
+                              contentMode: .scaleAspectFill)
+                .frame(width: geometry.size.width, height: geometry.size.height)
+                .overlay { Rectangle().fill(.thickMaterial) }
+                .clipped()
+        }
+        .allowsHitTesting(false)
     }
 }
 

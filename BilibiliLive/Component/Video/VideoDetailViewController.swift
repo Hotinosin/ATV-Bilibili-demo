@@ -185,6 +185,7 @@ class VideoDetailViewController: UIViewController {
         fetchTask?.cancel()
         fetchTask = nil
         directPlayPending = false
+        pendingPlaybackController?.stopPlayback()
         pendingPlaybackController = nil
         clearMediaWarmup()
     }
@@ -192,9 +193,12 @@ class VideoDetailViewController: UIViewController {
     @objc private func clearMediaWarmup() {
         mediaWarmupTask?.cancel()
         mediaWarmupTask = nil
-        guard presentedViewController == nil else { return }
+        // The cache may already be serving playback before its modal is presented.
+        guard fetchTask == nil, pendingPlaybackController == nil, presentedViewController == nil else { return }
         let cache = prefetchCache
         let media = prefetchMedia
+        prefetchCache = PlayContextCache()
+        prefetchMedia = PlayerMediaWarmupManager(playContextCache: prefetchCache)
         Task { await media?.cancelAll(); await cache.cancelAll() }
     }
 
@@ -588,9 +592,11 @@ class VideoDetailViewController: UIViewController {
     }
 
     private func actionPlay() {
+        guard directPlayPending || pendingPlaybackController == nil else { return }
         let player = pendingPlaybackController ?? VideoPlayerViewController(playInfo: PlayInfo(aid: aid, cid: cid, epid: epid, seasonId: seasonId, subType: subType, lastPlayCid: lastPlayCid, playTimeInSecond: playTimeInSecond, title: data?.title, coverURL: data?.pic),
                                                playContextCache: isBangumi ? nil : prefetchCache,
                                                mediaWarmupManager: isBangumi ? nil : prefetchMedia)
+        pendingPlaybackController = player
         player.data = data
         player.initialCoverImage = backgroundState.image ?? transitionCoverImage
         if pages.count > 0, let index = pages.firstIndex(where: { $0.cid == cid }) {
@@ -613,25 +619,26 @@ class VideoDetailViewController: UIViewController {
         // Start requests now; only modal presentation waits for the card transition.
         player.loadViewIfNeeded()
         if directPlayPending, !directPlayPresentationReady {
-            pendingPlaybackController = player
             return
         }
-        pendingPlaybackController = nil
         directPlayPending = false
         if directPlayPresentationReady {
             directPlayLoadingHost?.holdAbovePresentation()
             directPlayLoadingHost = nil
             present(player, animated: false) { player.adoptEntranceLoading() }
+            pendingPlaybackController = nil
         } else {
             let focusedView = UIFocusSystem.focusSystem(for: view)?.focusedItem as? UIView
             let frame = focusedView?.convert(focusedView?.bounds ?? .zero, to: view) ?? .zero
             guard let loading = directPlayLoadingHost else { return }
             screenHost?.view.isUserInteractionEnabled = false
             loading.animateEntrance(from: frame) { [weak self] in
-                guard let self, self.view.window != nil, !self.isBeingDismissed else { return }
+                guard let self, self.pendingPlaybackController === player,
+                      self.view.window != nil, !self.isBeingDismissed else { return }
                 loading.holdAbovePresentation()
                 self.directPlayLoadingHost = nil
                 self.present(player, animated: false) { player.adoptEntranceLoading() }
+                self.pendingPlaybackController = nil
             }
         }
     }

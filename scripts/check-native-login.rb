@@ -1,3 +1,5 @@
+# ## [2026-12-30]
+# - Stub the account-scoped web bootstrap in the native login fixture.
 require 'open3'
 require 'tmpdir'
 
@@ -15,8 +17,13 @@ swift = <<~SWIFT
       static func verifyLoginQR(code: String, _ callback: (State) -> Void) { callback(.waiting) }
   }
   @MainActor final class AccountManager {
+      struct Account { let token: String }
       static let shared = AccountManager()
-      func registerAccount(token: String, cookies: String, isCurrent: () -> Bool, _ callback: (Result<Bool, NSError>) -> Void) { callback(.success(false)) }
+      static var currentToken: String? { nil }
+      func registerAccount(token: String, cookies: String, isCurrent: () -> Bool, _ callback: (Result<Account, NSError>) -> Void) { callback(.success(Account(token: token))) }
+  }
+  @MainActor enum WebRequest {
+      static func requestIndex(completion: () -> Void) { completion() }
   }
   @MainActor final class AppDelegate: NSObject, UIApplicationDelegate {
       static let shared = AppDelegate()

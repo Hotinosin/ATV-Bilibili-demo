@@ -4,7 +4,7 @@ require 'tmpdir'
 root = File.expand_path('..', __dir__)
 feed = File.read("#{root}/BilibiliLive/Component/Feed/FeedCollectionViewController.swift")
 state_source = File.read("#{root}/BilibiliLive/Component/Feed/FeedGridState.swift")
-button = feed[/            ForEach\(items.*?(?=                    \.onLongPressGesture)/m]
+button = feed[/            ForEach\(items.*?(?=                    \.onAppear)/m]
 abort 'FAIL: production Button direction region missing' unless button
 indices = button[/                let rank = .*?\n                let localIndex = .*?\n/]
 direction = button[/                    \.onMoveCommand \{ direction in\n(.*?)\n                    \}/m, 1]

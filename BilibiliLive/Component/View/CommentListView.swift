@@ -2,11 +2,11 @@ import Kingfisher
 import SwiftUI
 
 extension View {
-    func scrollViewportFade(reservesVerticalSpace: Bool = true) -> some View {
+    func scrollViewportFade(reservesVerticalSpace: Bool = true, fadeLength: CGFloat = 24) -> some View {
         contentMargins(.vertical, reservesVerticalSpace ? 32 : 0, for: .scrollContent)
             .mask {
                 GeometryReader { geometry in
-                    let edge = min(0.1, 24 / max(1, geometry.size.height))
+                    let edge = min(0.1, fadeLength / max(1, geometry.size.height))
                     LinearGradient(stops: [
                         .init(color: .clear, location: 0),
                         .init(color: .white, location: edge),
@@ -108,9 +108,7 @@ private struct CommentRowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         CommentCard(reply: reply, focused: focused)
             .frame(height: 80)
-            .scaleEffect(focused ? prominentFocusScale : 1)
-            .shadow(color: .black.opacity(focused ? 0.2 : 0), radius: 9, y: 4)
-            .animation(.easeOut(duration: 0.18), value: focused)
+            .commentCardFocus(focused)
     }
 }
 
@@ -149,12 +147,25 @@ struct CommentCard: View {
         .padding(.leading, 20).padding(.trailing, 24)
         .padding(.vertical, fullText ? 16 : 0)
         .frame(minHeight: fullText ? 124 : 72)
-        .background { cardBackground }
+        .background { CommentCardBackground(focused: focused) }
         .padding(.vertical, 4)
         .allowsHitTesting(false)
     }
 
-    @ViewBuilder private var cardBackground: some View {
+}
+
+extension View {
+    func commentCardFocus(_ focused: Bool) -> some View {
+        scaleEffect(focused ? prominentFocusScale : 1)
+            .shadow(color: .black.opacity(focused ? 0.2 : 0), radius: 9, y: 4)
+            .animation(.easeOut(duration: 0.18), value: focused)
+    }
+}
+
+struct CommentCardBackground: View {
+    let focused: Bool
+
+    var body: some View {
         let shape = RoundedRectangle(cornerRadius: normailSornerRadius)
         if #available(tvOS 26.0, *) {
             shape.fill(.clear).glassEffect(.clear, in: shape)

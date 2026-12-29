@@ -3,6 +3,7 @@ import SwiftUI
 struct FeedFlowScreen: View {
     @ObservedObject var state: FeedFlowDisplayState
     let onSelect: (String) -> Void
+    let contextActions: (String) -> [FeedContextAction]
     let onFocus: (String?) -> Void
     let onItemAppeared: (String) -> Void
     let onTopTabs: () -> Void
@@ -43,12 +44,15 @@ struct FeedFlowScreen: View {
                     .allowsHitTesting(!listCollapsed)
                     .accessibilityHidden(listCollapsed)
                 if listCollapsed {
-                    Color.black.opacity(0.001)
-                    .frame(width: max(0, geometry.size.width - SidebarMenuMetrics.collapsedVisibleWidth),
-                           height: max(0, geometry.size.height - listTop - state.safeAreaInsets.bottom))
-                    .contentShape(Rectangle())
-                    .focusable()
-                    .focused($focusedIdentity, equals: previewFocusIdentity)
+                    Button {
+                        if let identity = state.selectedIdentity { onSelect(identity) }
+                    } label: {
+                        Color.black.opacity(0.001)
+                            .frame(width: max(0, geometry.size.width - SidebarMenuMetrics.collapsedVisibleWidth),
+                                   height: max(0, geometry.size.height - listTop - state.safeAreaInsets.bottom))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(FeedCardButtonStyle())
                     .focusEffectDisabled()
                     .offset(x: SidebarMenuMetrics.collapsedVisibleWidth, y: listTop)
                     .accessibilityIdentifier("feedFlow.collapsed")
@@ -58,9 +62,8 @@ struct FeedFlowScreen: View {
                         if direction == .up { onStep(-1) }
                         if direction == .down { onStep(1) }
                     }
-                    .onTapGesture {
-                        if let identity = state.selectedIdentity { onSelect(identity) }
-                    }
+                    .feedContextMenu { state.selectedIdentity.map(contextActions) ?? [] }
+                    .focused($focusedIdentity, equals: previewFocusIdentity)
                     .onExitCommand { onTopTabs() }
                     .task {
                         // Transfer focus only after the collapsed target has entered the view tree.
@@ -148,7 +151,8 @@ struct FeedFlowScreen: View {
                             FeedFlowRow(item: item, isCurrent: state.selectedIdentity == item.identityKey,
                                         focused: focusedIdentity == item.identityKey)
                         }
-                        .buttonStyle(FeedFlowRowButtonStyle())
+                        .buttonStyle(FeedCardButtonStyle())
+                        .feedContextMenu { contextActions(item.identityKey) }
                         .disabled(listCollapsed)
                         .focusEffectDisabled()
                         .focused($focusedIdentity, equals: item.identityKey)
@@ -209,10 +213,6 @@ struct FeedFlowScreen: View {
         listCollapsed = false
         focusedIdentity = state.selectedIdentity
     }
-}
-
-private struct FeedFlowRowButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { configuration.label }
 }
 
 private struct FeedFlowRow: View {

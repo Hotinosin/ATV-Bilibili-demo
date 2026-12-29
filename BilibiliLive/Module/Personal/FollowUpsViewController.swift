@@ -27,7 +27,20 @@ class FollowUpsViewController: UIViewController {
         host.view.makeConstraintsToBindToSuperview()
         host.view.backgroundColor = .clear
         host.didMove(toParent: self)
+        NotificationCenter.default.addObserver(self, selector: #selector(didBecomeActive),
+            name: UIApplication.didBecomeActiveNotification, object: nil)
     }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        state.reloadIfNeeded()
+    }
+
+    @objc private func didBecomeActive() {
+        guard viewIfLoaded?.window != nil, presentedViewController == nil else { return }
+        state.reloadIfNeeded()
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if isBeingDismissed || isMovingFromParent { state.stop() }
@@ -40,28 +53,41 @@ class FollowUpsViewController: UIViewController {
     @Published private(set) var failed = false
     private var page = 0
     private var finished = false
+    private var lastReloadDate: Date?
+    private var failedRefresh = false
     private var generation = 0
     private var task: Task<Void, Never>?
 
     deinit { task?.cancel() }
 
-    func loadMore() {
-        guard !loading, !finished else { return }
+    func reloadIfNeeded(now: Date = Date()) {
+        if let lastReloadDate, now.timeIntervalSince(lastReloadDate) <= FeedRefreshPolicy.defaultInterval { return }
+        loadMore(refreshing: true)
+    }
+
+    func retry() { loadMore(refreshing: failedRefresh) }
+
+    func loadMore(refreshing: Bool = false) {
+        guard !loading, refreshing || !finished else { return }
         loading = true
         failed = false
         let current = generation
+        let nextPage = refreshing ? 1 : page + 1
         task = Task { [weak self] in
             guard let self else { return }
             do {
-                let records = try await WebRequest.requestFollowing(page: page + 1)
+                let records = try await WebRequest.requestFollowing(page: nextPage)
                 guard !Task.isCancelled, current == generation else { return }
-                var seen = Set(users.map(\.mid))
-                users.append(contentsOf: records.filter { seen.insert($0.mid).inserted })
-                page += 1
+                var seen: Set<Int> = refreshing ? [] : Set(users.map(\.mid))
+                let newUsers = records.filter { seen.insert($0.mid).inserted }
+                users = refreshing ? newUsers : users + newUsers
+                page = nextPage
+                if nextPage == 1 { lastReloadDate = Date() }
                 finished = records.count < 40
             } catch {
                 guard !Task.isCancelled, current == generation else { return }
                 failed = true
+                failedRefresh = refreshing
             }
             guard current == generation else { return }
             loading = false
@@ -103,10 +129,10 @@ struct FollowingUsersScreen: View {
             .padding(.top, SegmentViewController.contentTopInset + 30)
             .padding(.bottom, 40)
             if state.loading { ProgressView() }
-            if state.failed { Button("重新加载关注列表") { state.loadMore() } }
+            if state.failed { Button("重新加载关注列表", action: state.retry) }
         }
         .scrollViewportFade()
-        .task { if state.users.isEmpty { state.loadMore() } }
+        .task { state.reloadIfNeeded() }
         .onReceive(NotificationCenter.default.publisher(for: EVENT_COLLECTION_TO_TOP)) { _ in onMenu() }
     }
 }

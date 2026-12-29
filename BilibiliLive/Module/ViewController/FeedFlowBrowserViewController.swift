@@ -32,6 +32,7 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
     private var lastReloadDate = Date.distantPast
 
     private var previewController: VideoPlayerViewController?
+    private var previewPlayerObservation: NSKeyValueObservation?
     private var progressObserver: (player: AVPlayer, token: Any)?
 
     private let displayState = FeedFlowDisplayState()
@@ -39,6 +40,7 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
     private var listHasFocus = false
     private var shouldRestoreListFocus = false
     private var scheduledPreviewIdentity: String?
+    private let videoQuickActions = VideoQuickActionMenu()
 
     private let previewHostView: UIView = {
         let view = UIView()
@@ -83,6 +85,7 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
     }
 
     isolated deinit {
+        previewPlayerObservation?.invalidate()
         if let progressObserver { progressObserver.player.removeTimeObserver(progressObserver.token) }
         NotificationCenter.default.removeObserver(self)
         previewTask?.cancel()
@@ -268,9 +271,15 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
             make.edges.equalToSuperview()
         }
 
+        let contextActions: (String) -> [FeedContextAction] = { [weak self] identity in
+            guard let self, self.presentedViewController == nil,
+                  let item = self.items.first(where: { $0.identityKey == identity }) else { return [] }
+            return self.videoQuickActions.actions(aid: item.aid, from: self)
+        }
         let host = UIHostingController(rootView: FeedFlowScreen(
             state: displayState,
             onSelect: { [weak self] in self?.selectItem(identity: $0) },
+            contextActions: contextActions,
             onFocus: { [weak self] in self?.focusItem(identity: $0) },
             onItemAppeared: { [weak self] in self?.itemAppeared(identity: $0) },
             onTopTabs: { [weak self] in
@@ -377,18 +386,6 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
             guard let self, let controller, self.previewController === controller else { return }
             self.previewTimeoutTask?.cancel()
             self.revealPreviewPlaybackStarted(controller: controller)
-            if let observer = self.progressObserver { observer.player.removeTimeObserver(observer.token) }
-            self.progressObserver = nil
-            if let player = controller.playerVC.player {
-                let token = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self, weak controller, weak player] _ in
-                    MainActor.assumeIsolated {
-                        guard let self, let controller, let player, self.previewController === controller,
-                              controller.playerVC.player === player else { return }
-                        self.updatePreviewProgress(player: player)
-                    }
-                }
-                self.progressObserver = (player, token)
-            }
             self.playbackWarmupTask?.cancel()
             self.playbackWarmupTask = Task { [weak self] in
                 await self?.warmupPlaybackMedia(for: item)
@@ -407,6 +404,13 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
         controller.didMove(toParent: self)
         controller.view.isUserInteractionEnabled = false
         previewController = controller
+        previewPlayerObservation = controller.playerVC.observe(\.player, options: [.initial, .new]) { [weak self, weak controller] playerVC, _ in
+            // AVPlayerViewController's player is assigned on the main actor.
+            MainActor.assumeIsolated {
+                guard let self, let controller, self.previewController === controller else { return }
+                self.bindPreviewProgress(to: playerVC.player)
+            }
+        }
         previewTimeoutTask = Task { [weak self, weak controller] in
             do { try await Task.sleep(for: .seconds(25)) } catch { return }
             guard let self, let controller, self.previewController === controller,
@@ -419,19 +423,30 @@ class FeedFlowBrowserViewController: UIViewController, BLTabBarContentVCProtocol
         }
     }
 
+    private func bindPreviewProgress(to player: AVPlayer?) {
+        guard progressObserver?.player !== player else { return }
+        if let progressObserver { progressObserver.player.removeTimeObserver(progressObserver.token) }
+        progressObserver = nil
+        guard let player else { return }
+        let token = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self, weak player] _ in
+            MainActor.assumeIsolated {
+                guard let self, let player, self.previewController?.playerVC.player === player else { return }
+                self.updatePreviewProgress(player: player)
+            }
+        }
+        progressObserver = (player, token)
+    }
+
     private func updatePreviewProgress(player: AVPlayer) {
         let elapsed = player.currentTime().seconds
         let duration = player.currentItem?.duration.seconds ?? 0
-        guard elapsed.isFinite, duration.isFinite, duration > 0 else {
-            displayState.playbackProgress = 0
-            return
-        }
+        guard elapsed.isFinite, duration.isFinite, duration > 0 else { return }
         displayState.playbackProgress = min(1, max(0, elapsed / duration))
     }
 
     private func removePreviewController() {
-        if let progressObserver { progressObserver.player.removeTimeObserver(progressObserver.token) }
-        progressObserver = nil
+        previewPlayerObservation = nil
+        bindPreviewProgress(to: nil)
         displayState.playbackProgress = 0
         previewTimeoutTask?.cancel()
         previewTimeoutTask = nil

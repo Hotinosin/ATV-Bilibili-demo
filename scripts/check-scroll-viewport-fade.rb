@@ -6,6 +6,7 @@ files = %w[
   Component/Feed/FeedCollectionViewController.swift
   Component/Video/ReplyDetailViewController.swift
   Module/ViewController/FeedFlowScreen.swift
+  Module/ViewController/FollowingDynamicsViewController.swift
   Module/Personal/SettingsViewController.swift
   Module/Personal/FollowUpsViewController.swift
   Module/Personal/SearchResultViewController.swift
@@ -17,7 +18,7 @@ end
   abort "FAIL: horizontal player thumbnails must not fade vertically in #{file}" if File.read(File.join(root, file)).include?('.scrollViewportFade(')
 end
 source = File.read(File.join(root, files.first))
-abort 'FAIL: missing bounded fade band' unless source.include?('min(0.1, 24 / max(1, geometry.size.height))')
+abort 'FAIL: missing bounded fade band or default length' unless source.include?('fadeLength: CGFloat = 24') && source.include?('min(0.1, fadeLength / max(1, geometry.size.height))')
 abort 'FAIL: missing content breathing room' unless source.include?('contentMargins(.vertical, reservesVerticalSpace ? 32 : 0, for: .scrollContent)')
 detail = File.read(File.join(root, 'Component/Video/ReplyDetailViewController.swift'))
 ['withAnimation(.easeInOut(duration: 0.3))', 'anchor: .center', '.animation(.easeOut(duration: 0.18), value: focused)'].each do |parameter|

@@ -3,6 +3,8 @@
 //  BilibiliLive
 //
 //  Created by yicheng on 2024/5/23.
+//  ## [2026-12-30]
+//  - Gate custom playback gestures on the native transport bar and PiP state.
 //
 
 import AVKit
@@ -14,6 +16,10 @@ class CommonPlayerViewController: UIViewController {
     private var activePlugins = [CommonPlayerPlugin]()
     private var isInstallingPlugins = false
     private var transportBarVisible = false
+    var isPlayingWithHiddenTransportBar: Bool {
+        playerVC.player?.timeControlStatus == .playing && !transportBarVisible &&
+            !PipRecorder.shared.playingPipViewController.contains { $0 === self }
+    }
     private var observations = Set<NSKeyValueObservation>()
     private var rateObserver: NSKeyValueObservation?
     private var statusObserver: NSKeyValueObservation?
@@ -248,6 +254,7 @@ extension CommonPlayerViewController {
                     self.playerWillStart(player: player)
                     if self.autoPlayWhenReady { player.play() }
                 case .failed:
+                    if self.activePlugins.contains(where: { $0.tryRecoverFromFailure(player: player) }) { return }
                     self.activePlugins.forEach { $0.playerDidFail(player: player) }
                     self.playerDidFail(player: player)
                 default:
@@ -273,6 +280,7 @@ extension CommonPlayerViewController {
             MainActor.assumeIsolated {
                 guard let self, let player = self.playerVC.player else { return }
                 self.activePlugins.forEach { $0.playerDidStall(player: player) }
+                if self.activePlugins.contains(where: { $0.handlesPlaybackStall(player: player) }) { return }
                 self.playerDidStall(player: player)
             }
         }

@@ -3,6 +3,38 @@ import UIKit
 
 final class Acceptance: XCTestCase {
     @MainActor
+    func testVideoCardHeldSelectOpensQuickActionsWithoutPlaying() {
+        let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
+        app.launch()
+        defer { app.terminate() }
+        let cards = feedCards(in: app)
+        XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 25))
+        focus(cards.firstMatch, in: app)
+        let selected = cards.matching(NSPredicate(format: "hasFocus == true")).firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout: 5))
+        let identity = selected.identifier
+        XCUIRemote.shared.press(.select, forDuration: 1)
+        let watchLater = app.buttons["切换稍后再看"]
+        XCTAssertTrue(watchLater.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(app.buttons["收藏视频"].exists)
+        XCTAssertTrue(app.buttons["不感兴趣"].exists)
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(app.buttons[identity].waitForExistence(timeout: 5), "Held Select must not also navigate to playback")
+        let stayedOnCard = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasFocus == true"), object: app.buttons[identity])
+        XCTAssertEqual(XCTWaiter.wait(for: [stayedOnCard], timeout: 5), .completed,
+                       "Closing the menu must restore the held card without another navigation")
+        focus(app.buttons[identity], in: app)
+        XCUIRemote.shared.press(.select, forDuration: 2)
+        XCTAssertTrue(watchLater.waitForExistence(timeout: 15), "A second, longer hold must still open the menu")
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "收藏视频")).count, 1)
+        XCUIRemote.shared.press(.menu)
+        focus(app.buttons[identity], in: app)
+        XCUIRemote.shared.press(.select)
+        let leftFeed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasFocus == false"), object: app.buttons[identity])
+        XCTAssertEqual(XCTWaiter.wait(for: [leftFeed], timeout: 10), .completed, "Short Select must still open playback/detail")
+    }
+
+    @MainActor
     func testImmersivePreviewAutoCollapse() {
         let app = XCUIApplication(bundleIdentifier: "com.popsand.Bili")
         app.launch()
@@ -14,7 +46,7 @@ final class Acceptance: XCTestCase {
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'feedFlow.item.'"))
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 25))
         XCUIRemote.shared.press(.down)
-        let collapsed = app.otherElements["feedFlow.collapsed"]
+        let collapsed = app.buttons["feedFlow.collapsed"]
         XCTAssertTrue(collapsed.waitForExistence(timeout: 35), "Playing preview must automatically collapse its list")
         XCUIRemote.shared.press(.left)
         XCTAssertTrue(rows.matching(NSPredicate(format: "hasFocus == true")).firstMatch.waitForExistence(timeout: 5))
@@ -2082,7 +2114,7 @@ final class Acceptance: XCTestCase {
         XCTAssertTrue(focused.waitForExistence(timeout: 5))
         let beforeStep = focused.identifier
         XCUIRemote.shared.press(.right)
-        let collapsed = app.otherElements["feedFlow.collapsed"]
+        let collapsed = app.buttons["feedFlow.collapsed"]
         XCTAssertTrue(collapsed.waitForExistence(timeout: 5))
         XCTAssertTrue(collapsed.hasFocus)
         XCUIRemote.shared.press(.down)

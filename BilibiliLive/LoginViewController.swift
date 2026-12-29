@@ -3,6 +3,8 @@
 //  BilibiliLive
 //
 //  Created by Etan Chen on 2021/3/28.
+//  ## [2026-12-30]
+//  - Bootstrap the web session after QR login without duplicate registrations.
 //
 
 import Foundation
@@ -130,19 +132,25 @@ class LoginViewController: UIViewController {
         let generation = validationGeneration
         ApiRequest.verifyLoginQR(code: oauthKey) {
             [weak self] state in
-            guard let self, self.validationGeneration == generation else { return }
+            guard let self, self.validationGeneration == generation, self.timer != nil else { return }
             switch state {
             case .expire:
                 self.initValidation()
             case .waiting:
                 break
             case let .success(token, cookies):
+                self.stopValidationTimer()
                 AccountManager.shared.registerAccount(token: token, cookies: cookies, isCurrent: { [weak self] in
                     self?.validationGeneration == generation
                 }) { [weak self] result in
                     guard let self, self.validationGeneration == generation else { return }
                     switch result {
-                    case .success: self.didValidationSuccess()
+                    case let .success(account):
+                        WebRequest.requestIndex { [weak self] in
+                            guard let self, self.validationGeneration == generation,
+                                  AccountManager.currentToken == account.token else { return }
+                            self.didValidationSuccess()
+                        }
                     case let .failure(error):
                         self.stopValidationTimer()
                         self.showLoginFailure(error)

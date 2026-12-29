@@ -3,6 +3,8 @@
 //  BilibiliLive
 //
 //  Created by yicheng on 2021/4/29.
+//  ## [2026-12-30]
+//  - Bootstrap each logged-in web session without sharing its temporary cookie jar.
 //
 
 import Alamofire
@@ -306,11 +308,38 @@ enum WebRequest {
         }
     }
 
-    static func requestIndex() {
-        requestData(url: "https://www.bilibili.com", complete: {
-            _ in
-            MainActor.callSafely { CookieHandler.shared.backupCookies() }
-        })
+    @MainActor static func requestIndex(completion: (@MainActor () -> Void)? = nil) {
+        guard let account = AccountManager.shared.activeAccount else {
+            completion?()
+            return
+        }
+        let generation = VideoActionAccount.sessionGeneration
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 4
+        configuration.timeoutIntervalForResource = 4
+        guard let storage = configuration.httpCookieStorage else {
+            completion?()
+            return
+        }
+        account.cookies.compactMap { $0.makeHTTPCookie() }.forEach { storage.setCookie($0) }
+        let initialNames = Set((storage.cookies ?? []).map(\.name))
+        let session = URLSession(configuration: configuration)
+        var request = URLRequest(url: URL(string: "https://www.bilibili.com/")!)
+        request.setValue(Keys.userAgent, forHTTPHeaderField: "User-Agent")
+        Task { @MainActor in
+            defer {
+                session.finishTasksAndInvalidate()
+                completion?()
+            }
+            guard let (_, response) = try? await session.data(for: request),
+                  let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
+                  VideoActionAccount.sessionGeneration == generation else { return }
+            let updates = (storage.cookies ?? []).map(StoredCookie.init).filter {
+                let domain = $0.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+                return (domain == "bilibili.com" || domain.hasSuffix(".bilibili.com")) && !initialNames.contains($0.name)
+            }
+            AccountManager.shared.saveIndexCookies(updates, for: account.token)
+        }
     }
 
     static func requestPB<T: SwiftProtobuf.Message>(method: HTTPMethod = .get,

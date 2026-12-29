@@ -1,6 +1,8 @@
 //
 //  BVideoQualityPlugin.swift
 //  BilibiliLive
+//  ## [2026-12-30]
+//  - Show video stream metadata and check the actual installed stream.
 //
 
 import AVKit
@@ -17,15 +19,14 @@ class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
     private var av1Actions: [UIAction] = []
     private let playData: PlayerDetailData
     private var availableQualities: [QualityOption] = []
-    private var currentQualityId: Int?
-    private var currentStreamIndex: Int? // 当前选中的流索引
-    private var isQualityLocked: Bool = false // 是否手动锁定了画质
+    private var currentStreamIndex: Int?
     private var onQualityChange: ((Int, Int?) -> Void)? // (qualityId, streamIndex)
     var onContinuousPlayChange: ((Bool) -> Void)?
     var onAudioFormatChange: ((String?) -> Void)?
 
     struct QualityOption {
         let id: Int
+        let groupName: String
         let name: String
         let description: String
         let bandwidth: Int // 该流的码率（bps）
@@ -48,6 +49,10 @@ class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
 
     func playerDidChange(player: AVPlayer) {
         if let item = player.currentItem { playerItemDidChange(playerItem: item) }
+    }
+
+    func setInstalledStream(_ stream: VideoPlayURLInfo.DashInfo.DashMediaInfo?) {
+        currentStreamIndex = stream.flatMap { playData.videoPlayURLInfo.dash.video.firstIndex(of: $0) }
     }
 
     func playerItemDidChange(playerItem: AVPlayerItem) {
@@ -231,11 +236,16 @@ class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
 
             // 构建完整的名称：画质名称 (编码, 码率)
             let mbps = Double(stream.bandwidth) / 1_000_000.0
-            let fullName = String(format: "%@ (%@, %.1f Mbps)", baseName, codecType, mbps)
+            let resolution = stream.height.flatMap { $0 > 0 ? "\($0)p" : nil }
+            let range = StreamMenuLabels.dynamicRange(dolby: stream.id == 126, hdr: stream.id == 125)
+            let metadata = [resolution, StreamMenuLabels.frameRate(stream.frame_rate), range, codecType,
+                            String(format: "%.1f Mbps", mbps)].compactMap { $0 }
+            let fullName = [baseName] + metadata.filter { !baseName.localizedCaseInsensitiveContains($0) }
 
             return QualityOption(
                 id: stream.id,
-                name: fullName,
+                groupName: baseName,
+                name: fullName.joined(separator: " · "),
                 description: format?.display_desc ?? "",
                 bandwidth: stream.bandwidth,
                 codec: stream.codecs,
@@ -252,8 +262,6 @@ class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
             }
         }
 
-        // 设置当前画质为实际返回的画质
-        currentQualityId = playData.videoPlayURLInfo.quality
     }
 
     private func mediaSections(videoChildren: [UIMenuElement]) -> [UIMenuElement] {
@@ -266,7 +274,7 @@ class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
             MediaQualityEnum.allCases.first { $0 != .highest && $0.qn == id }
         }
         let qualityPreference = UIMenu(title: "画质偏好", options: [.singleSelection], children: preferenceQualities.map { quality in
-            let name = quality == .highest ? quality.desp : groupedQualities[quality.qn]?.first?.name.components(separatedBy: " (").first ?? quality.desp
+            let name = quality == .highest ? quality.desp : groupedQualities[quality.qn]?.first?.groupName ?? quality.desp
             return UIAction(title: name, attributes: [.keepsMenuPresented], state: Settings.mediaQuality == quality ? .on : .off) { action in
                 Settings.mediaQuality = quality
                 action.state = .on
@@ -285,9 +293,9 @@ class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
         })
         let manual = UIMenu(title: "手动选择当前视频流", children: sortedQualityIds.map { id in
             let streams = groupedQualities[id] ?? []
-            let name = streams.first?.name.components(separatedBy: " (").first ?? "\(id)"
-            return UIMenu(title: name, options: [.singleSelection], children: streams.map { stream in
-                let action = UIAction(title: stream.name, state: isQualityLocked && currentStreamIndex == stream.streamIndex ? .on : .off) { [weak self] _ in
+            let name = streams.first?.groupName ?? "\(id)"
+            return UIMenu(title: name, children: streams.map { stream in
+                let action = UIAction(title: stream.name, state: currentStreamIndex == stream.streamIndex ? .on : .off) { [weak self] _ in
                     self?.switchQuality(to: stream)
                 }
                 if stream.codec.lowercased().hasPrefix("av01") { av1Actions.append(action) }
@@ -326,12 +334,6 @@ class BVideoQualityPlugin: NSObject, CommonPlayerPlugin {
     }
 
     private func switchQuality(to quality: QualityOption) {
-        // 更新状态：标记为手动锁定
-        isQualityLocked = true
-        currentQualityId = quality.id
-        currentStreamIndex = quality.streamIndex
-
-        // 触发画质切换
         onQualityChange?(quality.id, quality.streamIndex)
     }
 }

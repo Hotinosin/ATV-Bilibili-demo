@@ -100,6 +100,9 @@ enum Settings {
         @UserDefault("Settings.disableAV1", defaultValue: false)
         var disableAV1: Bool
 
+        @UserDefault("Settings.multiCDNEnabled", defaultValue: false)
+        var multiCDNEnabled: Bool
+
         @UserDefault("Settings.danmuMask", defaultValue: true)
         var danmuMask: Bool
 
@@ -246,6 +249,11 @@ enum Settings {
     static var disableAV1: Bool {
         get { storage.withLock { $0.disableAV1 } }
         set { storage.withLock { $0.disableAV1 = newValue } }
+    }
+
+    static var multiCDNEnabled: Bool {
+        get { storage.withLock { $0.multiCDNEnabled } }
+        set { storage.withLock { $0.multiCDNEnabled = newValue } }
     }
 
     static var danmuMask: Bool {
@@ -670,7 +678,7 @@ enum VideoCodecPreference: String, Codable, CaseIterable, Sendable {
 
     func select<Stream>(from streams: [Stream], codec: (Stream) -> String) -> [Stream] {
         guard self != .automatic else { return streams }
-        for preference in [self, .avc, .av1] {
+        for preference in [self, .avc, .av1, .hevc] {
             let matches = streams.filter { preference.matches(codec($0)) }
             if !matches.isEmpty { return matches }
         }

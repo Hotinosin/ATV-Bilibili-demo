@@ -210,13 +210,17 @@ class MenusViewController: UIViewController, BLTabBarContentVCProtocol {
     }
 
     func setupData() {
-        let followsViewController = FollowsViewController()
+        let followingSource = FollowingDynamicSource(session: { VideoActionAccount.sessionGeneration }) { offset, page in
+            try await WebRequest.requestFollowingDynamics(offset: offset, page: page)
+        }
+        let followsViewController = FollowsViewController(source: followingSource)
         followsViewController.isShowTopCover = {
             false
         }
         let followingViewController = SegmentViewController()
         followingViewController.categories = [
-            .init(title: "更新", contentVC: followsViewController),
+            .init(title: "视频投稿", contentVC: followsViewController),
+            .init(title: "动态", contentVC: FollowingDynamicsViewController(source: followingSource)),
             .init(title: "正在直播", contentVC: LiveViewController()),
             .init(title: "关注UP", contentVC: FollowUpsViewController()),
         ]

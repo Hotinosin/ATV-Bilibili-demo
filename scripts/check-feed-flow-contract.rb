@@ -152,6 +152,16 @@ check.call('native', 'media warmup starts only on playback-start callback',
                     'self.revealPreviewPlaybackStarted(controller: controller)',
                     'await self?.warmupPlaybackMedia(for: item)'))
 remove = method_source(browser, 'removePreviewController')
+progress = browser[/private func bindPreviewProgress\(.*?^    \}/m]
+check.call('preview', 'progress rebinds on player replacement independently of the first frame',
+           ordered?(install, 'previewController = controller',
+                    'controller.playerVC.observe(\\.player, options: [.initial, .new])',
+                    'self.previewController === controller', 'self.bindPreviewProgress(to: playerVC.player)') &&
+             !install[/controller\.onPlaybackStarted = \{.*?^        \}/m].include?('addPeriodicTimeObserver') &&
+             progress && ordered?(progress, 'removeTimeObserver', 'progressObserver = nil',
+                                 'addPeriodicTimeObserver', 'self.previewController?.playerVC.player === player',
+                                 'self.updatePreviewProgress(player: player)') &&
+             ordered?(remove, 'previewPlayerObservation = nil', 'bindPreviewProgress(to: nil)', 'stopPlayback()'))
 check.call('preview', 'timeout clears loading, displays a message and tears down stalled preview',
            ordered?(install, 'Task.sleep(for: .seconds(25))',
                     'self.displayState.isLoading else { return }',
@@ -247,8 +257,7 @@ check.call('display', 'row height/spacing preserved with controlled focus scale 
              screen.include?('.modifier(SidebarDrawerRowStyle(focused: focused, cornerRadius: 18))') &&
              screen.include?('.modifier(SidebarDrawerSurface())') &&
              !screen.include?('private var rowBackground') &&
-             screen.include?('.buttonStyle(FeedFlowRowButtonStyle())') &&
-             screen.include?('configuration.label') &&
+             screen.include?('.feedContextMenu { contextActions(item.identityKey) }') &&
              screen.include?('.padding(.horizontal, SidebarMenuMetrics.horizontalInset)') &&
              screen.include?('.padding(.vertical, SidebarMenuMetrics.inset)') &&
              screen.include?('.scrollClipDisabled()') && setup.include?('host.view.clipsToBounds = false'))
@@ -303,7 +312,7 @@ check.call('native', 'optional preview controller assignment has explicit Void a
                     'UIView.animate(withDuration: 0.2, delay: 0, options: .curveEaseInOut, animations: animations)'))
 
 check.call('display', 'collapsed preview uses a focusable region and directional video selection',
-           screen.include?('.focusable()') && !screen.include?('Image(systemName: "list.bullet")') &&
+           screen.include?('.focused($focusedIdentity, equals: previewFocusIdentity)') && !screen.include?('Image(systemName: "list.bullet")') &&
              screen.include?('if direction == .up { onStep(-1) }') &&
              screen.include?('if direction == .down { onStep(1) }'))
 check.call('display', 'preview auto-collapses five seconds after playback reveal without stealing tab focus',

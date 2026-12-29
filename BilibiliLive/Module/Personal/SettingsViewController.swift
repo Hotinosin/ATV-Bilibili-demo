@@ -81,6 +81,7 @@ class SettingsViewController: UIViewController {
                 }
 
                 Toggle(title: "热门个性化推荐", setting: Settings.requestHotWithoutCookie, onChange: Settings.requestHotWithoutCookie.toggle())
+                Toggle(title: "多 CDN 并发加速（下次播放生效）", setting: Settings.multiCDNEnabled, onChange: Settings.multiCDNEnabled.toggle())
             }
 
             SectionModel(title: "界面") {
@@ -417,6 +418,7 @@ private struct SettingsRow: View {
                 Button(action: activate) {
                     HStack {
                         Text(LocalizedStringKey(model.title))
+                            .padding(.leading, 16)
                         Spacer(minLength: 10)
                         Text(LocalizedStringKey(model.desp()))
                             .font(.body)
@@ -466,6 +468,7 @@ private struct SettingsCapsuleToggleStyle: ToggleStyle {
         Button { configuration.isOn.toggle() } label: {
             HStack {
                 configuration.label
+                    .padding(.leading, 16)
                 Spacer(minLength: 10)
                 Capsule()
                     .fill(configuration.isOn ? Color.green : Color.gray.opacity(0.6))

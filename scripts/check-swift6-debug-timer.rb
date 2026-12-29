@@ -14,6 +14,9 @@ network_cleanup = network[/    isolated deinit \{.*?\n    }/m] or abort 'FAIL: n
 swift = <<~SWIFT
   import Foundation
   @MainActor final class NetworkProbe {
+      class Delegate { func cancelMediaTransport() {} }
+      var loadTask: Task<Void, Never>?, startTask: Task<Void, Never>?
+      var playerDelegate: Delegate?
       var networkLogTimer: Timer?
       let networkLogInterval: TimeInterval = 0.02
       var lastNetworkLogAt: TimeInterval?

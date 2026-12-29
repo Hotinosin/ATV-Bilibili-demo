@@ -1,3 +1,5 @@
+# ## [2026-12-30]
+# - Verify web cookies survive renewal and do not cross accounts.
 require 'open3'
 
 root = File.expand_path('..', __dir__)
@@ -79,9 +81,21 @@ swift = <<~SWIFT
   assert(manager.accounts.count == 2 && manager.activeAccount?.profile.mid == 2)
   WebRequest.deferProfile = false
   let original = manager.accounts.first { $0.profile.mid == 1 }!.token
+  func fixtureCookie(_ name: String, _ value: String) -> HTTPCookie {
+      HTTPCookie(properties: [.name: name, .value: value, .domain: ".bilibili.com", .path: "/"])!
+  }
+  let webCookie = StoredCookie(cookie: fixtureCookie("buvid3", "account1"))
+  manager.saveIndexCookies([webCookie], for: original)
+  assert(manager.activeAccount?.cookies.isEmpty == true)
+  manager.setActiveAccount(mid: 1)
+  manager.saveIndexCookies([webCookie], for: original)
+  manager.setActiveAccount(mid: 2)
   let refreshed = LoginToken(mid: 1, accessToken: "refreshed", refreshToken: "next", expiresIn: 100)
-  manager.updateAccount(token: refreshed, replacing: original, cookies: [])
+  manager.updateAccount(token: refreshed, replacing: original, cookies: [fixtureCookie("SESSDATA", "new")])
   assert(manager.activeAccount?.token.mid == 2 && AccountManager.currentToken?.mid == 2)
+  assert(manager.activeAccount?.cookies.isEmpty == true)
+  let renewedCookies = manager.accounts.first(where: { $0.profile.mid == 1 })!.cookies
+  assert(Set(renewedCookies.map { $0.name }) == ["buvid3", "SESSDATA"])
   manager.handleAuthenticationFailure(for: original)
   assert(manager.accounts.count == 2, "obsolete token must not remove refreshed account")
   manager.updateAccount(token: original, replacing: original)

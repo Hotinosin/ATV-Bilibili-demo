@@ -1,3 +1,5 @@
+# ## [2026-12-30]
+# - Compile the live decoder with production history entries and test message metadata.
 require 'open3'
 require 'tmpdir'
 
@@ -6,12 +8,14 @@ source = File.read("#{root}/BilibiliLive/Module/Live/LiveDanMuProvider.swift")
 decoder = source[/private struct LiveDanmuMessage: Sendable.*?(?=\nextension LiveDanMuProvider)/m]
 header = source[/private struct LiveWSHeader \{.*?\n\}/m]
 operator = source[/private enum OperatorType: UInt32 \{.*?\n\}/m]
+history = File.read("#{root}/BilibiliLive/Module/Live/LiveDanmuHistory.swift")[/struct LiveDanmuHistoryEntry:.*?(?=@MainActor final class)/m]
 brotli = File.read("#{root}/BilibiliLive/Module/Live/BrotliDecompressor.swift")
 abort 'FAIL: decoder sources missing' unless decoder && header && operator
 swift = <<~SWIFT
   import Foundation
   import SwiftyJSON
   #{brotli}
+  #{history}
   #{decoder}
   #{header}
   #{operator}
@@ -23,11 +27,13 @@ swift = <<~SWIFT
               data[6] = 0; data[7] = 0
               return data
           }
-          let normal = packet(#"{"cmd":"DANMU_MSG","info":[[],"hello"]}"#)
+          let normal = packet(#"{"cmd":"DANMU_MSG","info":[[0,0,0,0,10000],"hello",[1,"Tester"]]}"#)
           let paid = packet(#"{"cmd":"SUPER_CHAT_MESSAGE","data":{"message":"paid"}}"#)
           let messages = await decoder.decode(normal + paid)
           assert(messages.map { $0.text } == ["hello", "paid"])
           assert(!messages[0].superChat && messages[1].superChat)
+          assert(messages[0].historyEntry?.sender == "Tester" && messages[0].historyEntry?.time == 10)
+          assert(messages[1].historyEntry?.highlighted == true)
           let many = await decoder.decode((0..<40).reduce(Data()) { data, _ in data + normal })
           assert(many.count == 40)
           let truncated = await decoder.decode(Data(normal.prefix(8)))

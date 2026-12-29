@@ -5,6 +5,8 @@
 //  Created by Etan on 2021/3/28.
 //
 
+// ## [2026-12-30]
+// - Capture history before overlay deduplication.
 import Combine
 import Foundation
 @_spi(WebSocket) import Alamofire
@@ -15,6 +17,7 @@ final class LiveDanMuProvider: DanmuProviderProtocol {
     let observerPlayerTime = false
     let enableDanmuRemoveDup: Bool
     var onSendTextModel = PassthroughSubject<DanmakuTextCellModel, Never>()
+    weak var history: LiveDanmuHistory?
 
     private var websocket: WebSocketRequest?
     private var generation = 0
@@ -62,6 +65,7 @@ final class LiveDanMuProvider: DanmuProviderProtocol {
                 guard !Task.isCancelled else { return }
                 let messages = await decoder.decode(data)
                 guard !Task.isCancelled, let self, self.generation == requestedGeneration else { return }
+                self.history?.merge(messages.compactMap(\.historyEntry))
                 for message in messages {
                     let model = DanmakuTextCellModel(str: message.text)
                     if message.superChat {
@@ -138,6 +142,7 @@ final class LiveDanMuProvider: DanmuProviderProtocol {
 private struct LiveDanmuMessage: Sendable {
     let text: String
     let superChat: Bool
+    var historyEntry: LiveDanmuHistoryEntry? = nil
 }
 
 private actor LiveDanmuDecoder {
@@ -186,7 +191,10 @@ private actor LiveDanmuDecoder {
                 switch cmd {
                 case "DANMU_MSG":
                     if let str = json["info"][1].string {
-                        messages.append(LiveDanmuMessage(text: str, superChat: false))
+                        let info = json["info"]
+                        let entry = LiveDanmuHistoryEntry(sender: info[0][15]["user"]["base"]["name"].string ?? info[2][1].stringValue,
+                                                          text: str, timestamp: info[0][4].double.map { $0 / 1000 })
+                        messages.append(LiveDanmuMessage(text: str, superChat: false, historyEntry: entry))
                     }
                 case "DM_INTERACTION":
                     guard let data = json["data"]["data"].string else { return }
@@ -198,7 +206,9 @@ private actor LiveDanmuDecoder {
                     }
                 case "SUPER_CHAT_MESSAGE":
                     if let str = json["data"]["message"].string {
-                        messages.append(LiveDanmuMessage(text: str, superChat: true))
+                        let entry = LiveDanmuHistoryEntry(sender: json["data"]["user_info"]["uname"].stringValue,
+                                                          text: str, timestamp: json["data"]["start_time"].double, highlighted: true)
+                        messages.append(LiveDanmuMessage(text: str, superChat: true, historyEntry: entry))
                     }
                 default:
                     break

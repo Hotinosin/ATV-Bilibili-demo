@@ -44,6 +44,12 @@ class SegmentViewController: UIViewController, BLTabBarContentVCProtocol {
         return currentViewController.flatMap { findFeed(in: $0) }
     }
 
+    private var emptySubmissions: FollowsViewController? {
+        guard let submissions = currentViewController as? FollowsViewController,
+              submissions.hasEmptyContinueAction else { return nil }
+        return submissions
+    }
+
     override var preferredFocusEnvironments: [UIFocusEnvironment] {
         if prefersContentFocus, let currentViewController { return [currentViewController] }
         guard let segmentedControl else { return super.preferredFocusEnvironments }
@@ -92,7 +98,8 @@ class SegmentViewController: UIViewController, BLTabBarContentVCProtocol {
         let current = actualHoveredTitle()
         cachedHoveredTitle = current
         if direction == .down,
-           currentViewController is FeedFlowBrowserViewController || current != nil {
+           currentViewController is FeedFlowBrowserViewController ||
+           currentViewController is FollowingDynamicsViewController || emptySubmissions != nil || current != nil {
             focusImmersiveContent()
         }
         guard direction == .left, let current, previous == current,
@@ -117,6 +124,7 @@ class SegmentViewController: UIViewController, BLTabBarContentVCProtocol {
            let previous = context.previouslyFocusedView,
            let segmentedControl, previous.isDescendant(of: segmentedControl),
            (currentViewController is CategoryViewController || currentViewController is FeedFlowBrowserViewController ||
+            emptySubmissions != nil ||
             (currentFeed?.displayDatas.isEmpty == false &&
              (context.nextFocusedView == nil || context.nextFocusedView?.isDescendant(of: segmentedControl) == true))) {
             DispatchQueue.main.async { [weak self] in self?.focusImmersiveContent() }
@@ -153,6 +161,7 @@ class SegmentViewController: UIViewController, BLTabBarContentVCProtocol {
             NotificationCenter.default.post(name: EVENT_COLLECTION_TO_SHOW_MENU, object: nil)
         } else {
             if currentFeed?.returnToContentTopIfNeeded() == true { return }
+            if (currentViewController as? FollowingDynamicsViewController)?.returnToContentTopIfNeeded() == true { return }
             focusTopTabs()
         }
     }
@@ -160,14 +169,23 @@ class SegmentViewController: UIViewController, BLTabBarContentVCProtocol {
     private func focusImmersiveContent() {
         let browser = currentViewController as? FeedFlowBrowserViewController
         let drawer = currentViewController as? CategoryViewController
+        let dynamics = currentViewController as? FollowingDynamicsViewController
+        let submissions = emptySubmissions
         let feed = currentFeed
-        guard drawer != nil || browser != nil || feed?.displayDatas.isEmpty == false else { return }
+        guard drawer != nil || browser != nil || dynamics != nil || submissions != nil || feed?.displayDatas.isEmpty == false else { return }
         prefersContentFocus = true
+        if let submissions, let system = UIFocusSystem.focusSystem(for: view) {
+            // The hosted grid has no card target; its only focusable item is Continue.
+            system.requestFocusUpdate(to: submissions.collectionVC)
+            system.updateFocusIfNeeded()
+            return
+        }
         var owner: UIViewController = self
         while let parent = owner.parent { owner = parent }
         owner.setNeedsFocusUpdate()
         owner.updateFocusIfNeeded()
         browser?.requestListFocus()
+        dynamics?.requestListFocus()
         drawer?.focusDrawer()
         if let feed, !feed.displayDatas.isEmpty { feed.focusCurrentItem() }
     }

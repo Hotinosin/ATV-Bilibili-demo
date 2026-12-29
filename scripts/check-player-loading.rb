@@ -6,6 +6,7 @@ common = File.read("#{root}/BilibiliLive/Component/Player/CommonPlayerViewContro
 cleanup = common[/private func cleanUpPlayerOnExit\b.*?(?=\n    private func)/m]
 abort 'FAIL: controller KVO must be invalidated before player teardown' unless cleanup&.match?(/observations\.forEach \{ \$0\.invalidate\(\) \}.*observations\.removeAll\(\).*player\?\.replaceCurrentItem\(with: nil\)/m)
 source = File.read("#{root}/BilibiliLive/Component/Video/PlayerLoadingView.swift")
+abort 'FAIL: loading effects must be siblings above hosted cover content, not unsupported UIHostingController subviews' unless source.include?('final class PlayerLoadingHost: UIViewController') && source.match?(/addChild\(coverHost\).*view\.addSubview\(coverHost\.view\).*coverHost\.didMove\(toParent: self\).*for layer in \[blurView, shadeView\]/m)
 controller = File.read("#{root}/BilibiliLive/Component/Video/VideoPlayerViewController.swift")
 bridge = File.read("#{root}/BilibiliLive/Component/Video/ReplyDetailViewController.swift")
 state = source[/@MainActor final class PlayerLoadingState:.*?(?=struct PlayerLoadingView:)/m]
@@ -26,10 +27,18 @@ abort 'FAIL: keep entrance visible above UIKit presentation and attach only afte
 abort 'FAIL: geometry and cover effects must share an explicit fast-start easing curve' unless source.include?('controlPoint1: CGPoint(x: 0.12, y: 0.85)') && source.include?('controlPoint2: CGPoint(x: 0.18, y: 1)')
 hold = source[/func holdAbovePresentation\(\).*?(?=    func attach)/m]
 abort 'FAIL: detach controller containment before moving its view to the window (UIKit hierarchy exception)' unless hold&.match?(/willMove\(toParent: nil\).*view.removeFromSuperview\(\).*removeFromParent\(\).*window.addSubview\(view\)/m)
+attach = source[/func attach\(to parent: UIViewController\).*?(?=    func fadeOut)/m]
+abort 'FAIL: loading must stay above the full-screen presentation container until handoff finishes' unless hold.include?('view.layer.zPosition = 1') && attach&.include?('view.layer.zPosition = 0')
 abort 'FAIL: pre-presentation loading failures must survive until the player appears' unless controller.include?('pendingStartupFailure = message') && controller.match?(/override func viewDidAppear.*pendingStartupFailure = nil.*showErrorAlertAndExit\(message: message\)/m)
+seek_recovery = controller[/    private func handleRestoreSeekFailure\b.*?(?=\n    private func handleLoadFailure)/m]
+abort 'FAIL: terminal seek recovery must be wired before plugin installation' unless seek_recovery &&
+  controller.match?(/\.onRestoreSeekFailure = .*?handleRestoreSeekFailure\(isCurrent: isCurrent\).*?replacePlugins\(with: plugins\)/m)
+abort 'FAIL: deferred seek recovery must flush on presentation and entrance handoff' unless
+  controller.match?(/func adoptEntranceLoading\(\).*?entranceLoadingHost = nil\s+finishPendingSeekRecovery\(\)/m) &&
+  controller.match?(/override func viewDidAppear.*?finishPendingSeekRecovery\(\)/m)
 start = controller[/    override func playerDidStart\b.*?(?=\n    override func)/m]
 abort 'FAIL: previous playback can dismiss next loading before installation' unless start&.include?('guard !isAwaitingPlaybackInstallation, !isStopping else { return }')
-abort 'FAIL: startup loading must wait for entrance handoff, actual playback and a displayable first frame' unless start.include?('guard entranceLoadingHost == nil, isAwaitingFirstFrame, playerVC.isReadyForDisplay,') && start.include?('player.timeControlStatus == .playing else { return }') && start.include?('isAwaitingFirstFrame = false')
+abort 'FAIL: startup loading must wait for entrance handoff, actual playback and a displayable first frame' unless start.include?('guard entranceLoadingHost == nil, isAwaitingFirstFrame, playerVC.isReadyForDisplay else { return }') && start.include?('guard playerVC.player === player, player.timeControlStatus == .playing else { return }') && start.include?('isAwaitingFirstFrame = false')
 abort 'FAIL: startup must handle a player created after plugin installation' unless controller.include?('playerVC.observe(\\.player, options: [.initial, .new])') && controller.include?('controller.player?.observe(\\.timeControlStatus, options: [.initial, .new])') && controller.include?('playerVC.observe(\\.isReadyForDisplay, options: [.initial, .new])') && controller.include?('self?.observePlaybackStartup()') && controller.include?('self.view.bringSubviewToFront(loadingView)')
 abort 'FAIL: loading handoff must reset on selection and allow installed playback' unless controller.include?('private var isAwaitingPlaybackInstallation = true') && controller.include?("private func handlePlayInfoChanged(_ info: PlayInfo) {\n        isAwaitingPlaybackInstallation = true") && controller.include?('self?.isAwaitingPlaybackInstallation = false')
 success = controller[/case let \.success\(plugins\):(.*?)\n            \}/m, 1]
@@ -101,6 +110,124 @@ runtime = <<~SWIFT
       print("PASS: production state image identity, episode replacement, cleanup release and reuse")
   }
   check()
+
+  @MainActor final class RecoveryProbe {
+      enum Mode { case regular, feedFlow, preview }
+      struct View { var window: Int? }
+      struct Item { enum Status { case readyToPlay, failed }; var status = Status.readyToPlay }
+      final class AVPlayer {
+          enum Status { case paused, waitingToPlayAtSpecifiedRate, playing }
+          var currentItem: Item? = Item()
+          var timeControlStatus = Status.paused
+      }
+      struct PlayerController { var showsPlaybackControls = false; var isReadyForDisplay = true; var player: AVPlayer? = AVPlayer() }
+      final class LoadingHost {
+          var removed = false
+          func remove() { removed = true }
+          func fadeOut() { removed = true }
+      }
+      struct UIAlertController {
+          enum Style { case alert }
+          init(title: String, message: String, preferredStyle: Style) {}
+          func addAction(_ action: UIAlertAction) {}
+      }
+      struct UIAlertAction {
+          enum Style { case `default` }
+          init(title: String, style: Style) {}
+      }
+      var playMode = Mode.regular, view = View(), playerVC = PlayerController()
+      var pendingSeekRecovery: (() -> Bool)?
+      var entranceLoadingHost: LoadingHost?, loadingHost: LoadingHost? = LoadingHost()
+      var initialCoverImage: UIImage? = UIImage()
+      var isStopping = false, isBeingDismissed = false, isAwaitingPlaybackInstallation = false
+      var isViewLoaded = true, isAwaitingFirstFrame = true
+      var presentedViewController: UIAlertController?
+      var loadFailures = 0, presentations = 0, terminalErrors = 0
+      var onPlaybackStarted: (() -> Void)?
+      func handleLoadFailure(message: String) { loadFailures += 1 }
+      func showErrorAlertAndExit(message: String) { terminalErrors += 1 }
+      func present(_ alert: UIAlertController, animated: Bool) { presentations += 1 }
+      #{seek_recovery}
+      #{start.sub('override ', '')}
+
+      static func check() {
+          let regular = RecoveryProbe()
+          let cover = regular.loadingHost!
+          regular.entranceLoadingHost = cover
+          regular.handleRestoreSeekFailure { true }
+          assert(regular.pendingSeekRecovery != nil && !cover.removed && regular.presentations == 0)
+          regular.view.window = 1
+          regular.finishPendingSeekRecovery()
+          assert(!cover.removed, "entrance cover cannot be removed before handoff")
+          regular.entranceLoadingHost = nil
+          regular.finishPendingSeekRecovery()
+          regular.finishPendingSeekRecovery()
+          assert(cover.removed && regular.loadingHost == nil && regular.initialCoverImage == nil)
+          assert(!regular.isAwaitingFirstFrame && regular.playerVC.showsPlaybackControls)
+          assert(regular.pendingSeekRecovery == nil && regular.presentations == 1 && regular.loadFailures == 0)
+
+          let waiting = RecoveryProbe()
+          waiting.view.window = 1
+          waiting.entranceLoadingHost = waiting.loadingHost
+          let waitingPlayer = waiting.playerVC.player!
+          waitingPlayer.timeControlStatus = .waitingToPlayAtSpecifiedRate
+          waiting.handleRestoreSeekFailure { true }
+          waiting.playerDidStart(player: waitingPlayer)
+          assert(waiting.pendingSeekRecovery != nil, "a rate callback during buffering must not discard deferred recovery")
+          waiting.entranceLoadingHost = nil
+          waiting.finishPendingSeekRecovery()
+          assert(waiting.loadingHost == nil && waiting.playerVC.showsPlaybackControls && !waiting.isAwaitingFirstFrame)
+          assert(waiting.presentations == 0 && waiting.playerVC.player?.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+                 "a newer playback request must not be interrupted by a recovery modal")
+
+          let playing = RecoveryProbe()
+          playing.view.window = 1
+          playing.entranceLoadingHost = playing.loadingHost
+          let currentPlayer = playing.playerVC.player!
+          playing.handleRestoreSeekFailure { true }
+          currentPlayer.timeControlStatus = .playing
+          playing.playerDidStart(player: currentPlayer)
+          assert(playing.pendingSeekRecovery == nil && playing.loadingHost?.removed == false)
+          playing.entranceLoadingHost = nil
+          playing.finishPendingSeekRecovery()
+          playing.playerDidStart(player: currentPlayer)
+          assert(playing.loadingHost == nil && playing.presentations == 0, "real playback owns first-frame cleanup")
+
+          let newer = RecoveryProbe()
+          var current = true
+          newer.handleRestoreSeekFailure { current }
+          current = false
+          newer.view.window = 1
+          newer.finishPendingSeekRecovery()
+          assert(newer.pendingSeekRecovery == nil && newer.presentations == 0)
+          assert(newer.loadingHost?.removed == false && !newer.playerVC.showsPlaybackControls)
+
+          let feed = RecoveryProbe()
+          feed.playMode = .feedFlow
+          feed.view.window = 1
+          feed.handleRestoreSeekFailure { true }
+          assert(feed.playerVC.showsPlaybackControls && feed.presentations == 1 && feed.loadFailures == 0)
+          feed.playerVC.player?.currentItem?.status = .failed
+          feed.handleRestoreSeekFailure { true }
+          assert(feed.presentations == 1 && feed.terminalErrors == 0, "the feed already owns hard item failure")
+
+          let hardFailure = RecoveryProbe()
+          hardFailure.view.window = 1
+          hardFailure.playerVC.player?.currentItem?.status = .failed
+          hardFailure.handleRestoreSeekFailure { true }
+          assert(hardFailure.loadingHost == nil && hardFailure.terminalErrors == 1 && hardFailure.presentations == 0)
+
+          let preview = RecoveryProbe()
+          preview.playMode = .preview
+          preview.handleRestoreSeekFailure { false }
+          assert(preview.loadFailures == 0)
+          preview.playerVC.player?.timeControlStatus = .waitingToPlayAtSpecifiedRate
+          preview.handleRestoreSeekFailure { true }
+          assert(preview.loadFailures == 1 && preview.presentations == 0 && !preview.playerVC.showsPlaybackControls)
+          print("PASS: terminal seek recovery releases loading after handoff, leaves manual controls, and rejects stale failures")
+      }
+  }
+  RecoveryProbe.check()
 SWIFT
 sdk, status = Open3.capture2e('xcrun', '--sdk', 'appletvsimulator', '--show-sdk-path')
 abort sdk unless status.success?

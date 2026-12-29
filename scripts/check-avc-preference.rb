@@ -10,7 +10,7 @@ policy = settings[/enum VideoCodecPreference:.*?\n\}/m]
 abort 'Codec preference policy missing' unless policy
 [loader, plugin].each do |source|
   abort 'Playback and CDN probing must share codec fallback' unless
-    source.include?('videos = Settings.videoCodecPreference.select(from: videos, codec: { $0.codecs })')
+    source.include?('info.dash.preferredVideo(maxQuality: maxQuality, streamIndex: streamIndex)')
 end
 Tempfile.create(['avc-preference', '.swift']) do |file|
   file.write <<~SWIFT
@@ -36,6 +36,7 @@ Tempfile.create(['avc-preference', '.swift']) do |file|
     assert(VideoCodecPreference.hevc.select(from: [available[2]], codec: { $0 }) == [available[2]])
     assert(VideoCodecPreference.avc.select(from: [available[2]], codec: { $0 }) == [available[2]])
     assert(VideoCodecPreference.av1.select(from: [available[0]], codec: { $0 }) == [available[0]])
+    assert(VideoCodecPreference.avc.select(from: [available[1]], codec: { $0 }) == [available[1]], "HEVC-only videos must remain playable")
     assert(VideoCodecPreference.hevc.select(from: [String](), codec: { $0 }).isEmpty)
     assert(VideoCodecPreference.automatic.select(from: available, codec: { $0 }) == available)
   SWIFT

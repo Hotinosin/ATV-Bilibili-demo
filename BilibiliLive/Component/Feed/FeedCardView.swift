@@ -1,5 +1,12 @@
 import SwiftUI
 
+// Keep native Select handling without adding system chrome to the card's own focus appearance.
+struct FeedCardButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+    }
+}
+
 extension View {
     func videoThumbnailAppearance(focused: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: lessBigSornerRadius)

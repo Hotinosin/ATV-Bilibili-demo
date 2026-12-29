@@ -551,6 +551,17 @@
         }
       }
     },
+    "多 CDN 并发加速（下次播放生效）" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Multi-CDN Acceleration (Next Playback)"
+          }
+        }
+      }
+    },
     "热门个性化推荐" : {
       "extractionState" : "manual",
       "localizations" : {

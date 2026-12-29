@@ -16,7 +16,7 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
     let focusToMenuView = FocusToMenuView()
     let collectionVC = FeedCollectionViewController()
     var lastReloadDate = Date()
-    var reloadInterval: TimeInterval = 60 * 60
+    var reloadInterval = FeedRefreshPolicy.defaultInterval
     var reloading = false
     private var reloadRequested = false
     private var reloadVersion = 0
@@ -25,8 +25,13 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
     private var paginationTask: Task<Void, Never>?
     private var prefetchTask: Task<Void, Never>?
     private var prefetchIdentity: String?
+    private let videoQuickActions = VideoQuickActionMenu()
     private var prefetchCache = PlayContextCache()
     private lazy var prefetchMedia = PlayerMediaWarmupManager(playContextCache: prefetchCache)
+
+    var hasPendingRefresh: Bool {
+        reloadRequested || refreshTask?.isCancelled == false
+    }
 
     var backMenuAction: (() -> Void)?
     var didUpdateFocus: (() -> Void)?
@@ -133,6 +138,14 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
             [weak self] in
             self?.loadMore()
         }
+        // Keep this allowlist local to the shared adapter; personal/live/season lists retain their actions.
+        if self is MobileRecommendViewController || self is WebRecommendViewController ||
+            self is HotViewController || self is RankingVideoContentViewController {
+            collectionVC.contextActions = { [weak self] record in
+                guard let self, let record = record as? T else { return [] }
+                return self.videoQuickActions.actions(aid: record.aid, from: self)
+            }
+        }
     }
 
     func supportPullToLoad() -> Bool {
@@ -200,6 +213,7 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
         }
         reloading = true
         let version = reloadVersion
+        let accountGeneration = VideoActionAccount.sessionGeneration
         defer {
             reloading = false
             refreshTask = nil
@@ -211,14 +225,17 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
         do {
             try Task.checkCancellation()
             let res = try await request(page: 1)
-            guard !Task.isCancelled, version == reloadVersion else { return }
+            guard !Task.isCancelled, version == reloadVersion,
+                  accountGeneration == VideoActionAccount.sessionGeneration else { return }
             lastReloadDate = Date()
             page = 1
             // Applying a short first page can synchronously request the next page.
             reloading = false
             applyReloadedData(res)
+        } catch is CancellationError {
         } catch let err {
-            guard !Task.isCancelled, version == reloadVersion else { return }
+            guard !Task.isCancelled, version == reloadVersion,
+                  accountGeneration == VideoActionAccount.sessionGeneration else { return }
             let alert = UIAlertController(title: "Error", message: "\(err)", preferredStyle: .alert)
             alert.addAction(.init(title: "Ok", style: .cancel))
             present(alert, animated: true)
@@ -233,12 +250,20 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
             return
         }
         let version = reloadVersion
+        let accountGeneration = VideoActionAccount.sessionGeneration
         let nextPage = page + 1
         paginationTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let res = try await request(page: nextPage)
-                guard !Task.isCancelled, version == reloadVersion else { return }
+                guard !Task.isCancelled, version == reloadVersion,
+                      accountGeneration == VideoActionAccount.sessionGeneration else {
+                    if version == reloadVersion {
+                        paginationTask = nil
+                        collectionVC.finishLoading()
+                    }
+                    return
+                }
                 page = nextPage
                 paginationTask = nil
                 collectionVC.appendData(displayData: res)
@@ -246,7 +271,7 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
                 guard version == reloadVersion else { return }
                 paginationTask = nil
                 collectionVC.finishLoading()
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, accountGeneration == VideoActionAccount.sessionGeneration else { return }
                 Logger.warn(error)
             }
         }
@@ -259,7 +284,11 @@ class StandardVideoCollectionViewController<T: PlayableData>: UIViewController, 
         reloadData()
     }
 
-    @objc private func didBecomeActive() {
+    func autoReloadOnForeground() {
         autoReloadIfNeed()
+    }
+
+    @objc private func didBecomeActive() {
+        autoReloadOnForeground()
     }
 }

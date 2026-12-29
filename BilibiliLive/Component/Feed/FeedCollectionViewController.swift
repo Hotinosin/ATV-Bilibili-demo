@@ -118,7 +118,13 @@ class FeedCollectionViewController: UIViewController {
         set { state.overlayMessage = newValue }
     }
     var didSelect: ((any DisplayData) -> Void)?
-    var didLongPress: ((any DisplayData) -> Void)?
+    var contextActions: ((any DisplayData) -> [FeedContextAction])? {
+        didSet {
+            host?.rootView.contextActions = contextActions.map { _ in
+                { [weak self] item in self?.contextActions?(item) ?? [] }
+            }
+        }
+    }
     var backMenuAction: (() -> Void)?
     var didUpdateFocus: (() -> Void)?
     var onFocusedData: ((any DisplayData) -> Void)?
@@ -175,8 +181,11 @@ class FeedCollectionViewController: UIViewController {
                 self?.selectedThumbnailFrame = frame
                 self?.didSelect?(item)
             },
-            onLongPress: { [weak self] in self?.didLongPress?($0) },
-            onFocus: { [weak self] in
+            contextActions: contextActions.map { _ in
+                { [weak self] item in self?.contextActions?(item) ?? [] }
+            },
+            onFocus: { [weak self] key in
+                guard key != nil else { return }
                 self?.didUpdateFocus?()
                 if let self, let item = self.state.focusTarget { self.onFocusedData?(item.data) }
                 self?.isToToped?(false)
@@ -244,8 +253,8 @@ struct FeedGridScreen: View {
     @ObservedObject var state: FeedGridState
     @ObservedObject var banner: BannerViewModel
     let onSelect: (any DisplayData, CGRect?) -> Void
-    let onLongPress: (any DisplayData) -> Void
-    let onFocus: () -> Void
+    var contextActions: ((any DisplayData) -> [FeedContextAction])?
+    let onFocus: (FeedUIKey?) -> Void
     let onLeftEdge: () -> Void
     let onTopEdge: () -> Void
     @FocusState private var focused: FeedUIKey?
@@ -327,8 +336,8 @@ struct FeedGridScreen: View {
             .onChange(of: focused) { _, item in
                 if let item {
                     state.lastFocusedKey = item
-                    onFocus()
                 }
+                onFocus(item)
             }
             .onChange(of: state.items.map { state.uiKey(for: $0) }) { _, keys in
                 let validKeys = Set(keys)
@@ -349,8 +358,12 @@ struct FeedGridScreen: View {
                 let item = entry.value
                 let rank = state.rank(for: item)
                 let localIndex = rank - (items.first.map { state.rank(for: $0) } ?? rank)
-                Button { onSelect(item.data, cardFrames[entry.uiKey]) } label: { Text(item.data.title) }
-                    .buttonStyle(FeedGridCardStyle(data: item.data, width: width, rank: state.rank(for: item), style: style))
+                Button { onSelect(item.data, cardFrames[entry.uiKey]) } label: {
+                    FeedCardView(data: item.data, width: width, focused: focused == entry.uiKey, rank: rank, style: style)
+                }
+                    .buttonStyle(FeedCardButtonStyle())
+                    .focusEffectDisabled()
+                    .feedContextMenu { contextActions?(item.data) ?? [] }
                     .onGeometryChange(for: CGRect.self) { geometry in
                         let frame = geometry.frame(in: .global)
                         return CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.width * 9 / 16)
@@ -366,7 +379,6 @@ struct FeedGridScreen: View {
                            !(state.showHeader && (state.header != nil || !state.headerText.isEmpty)),
                            !state.hasBanner { onTopEdge() }
                     }
-                    .onLongPressGesture { onLongPress(item.data) }
                     .onAppear { state.requestMore(for: item) }
                     .onDisappear { cardFrames.removeValue(forKey: entry.uiKey) }
             }
@@ -387,18 +399,6 @@ struct FeedGridScreen: View {
 private struct FeedUIEntry {
     let uiKey: FeedUIKey
     let value: AnyDispplayData
-}
-
-private struct FeedGridCardStyle: ButtonStyle {
-    let data: any DisplayData
-    let width: CGFloat
-    let rank: Int
-    let style: FeedDisplayStyle
-    @Environment(\.isFocused) private var focused
-
-    func makeBody(configuration: Configuration) -> some View {
-        FeedCardView(data: data, width: width, focused: focused, rank: rank, style: style)
-    }
 }
 
 private struct FeedGridBackground: View {

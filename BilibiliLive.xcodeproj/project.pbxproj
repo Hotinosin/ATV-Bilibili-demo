@@ -16,7 +16,6 @@
 		499C76132931A781003160FB /* BiliNetwork in Frameworks */ = {isa = PBXBuildFile; productRef = 499C76122931A781003160FB /* BiliNetwork */; };
 		AC1D99532E9937F5001B8E89 /* Logging in Frameworks */ = {isa = PBXBuildFile; productRef = AC1D99522E9937F5001B8E89 /* Logging */; };
 		F9171D5F2900FCFB002868C7 /* SnapKit in Frameworks */ = {isa = PBXBuildFile; productRef = F9171D5E2900FCFB002868C7 /* SnapKit */; };
-		F927ED65260F917D00EAB8E3 /* Gzip in Frameworks */ = {isa = PBXBuildFile; productRef = F927ED64260F917D00EAB8E3 /* Gzip */; };
 		F927ED9F2610B5C300EAB8E3 /* Kingfisher in Frameworks */ = {isa = PBXBuildFile; productRef = F927ED9E2610B5C300EAB8E3 /* Kingfisher */; };
 		F9B5736E260F652C00771ED5 /* Alamofire in Frameworks */ = {isa = PBXBuildFile; productRef = F9B5736D260F652C00771ED5 /* Alamofire */; };
 		F9B57378260F6BB400771ED5 /* SwiftyJSON in Frameworks */ = {isa = PBXBuildFile; productRef = F9B57377260F6BB400771ED5 /* SwiftyJSON */; };
@@ -62,7 +61,6 @@
 				F9B5736E260F652C00771ED5 /* Alamofire in Frameworks */,
 				49078E47291BEA2400F556BD /* PocketSVG in Frameworks */,
 				49508E112943420100D26812 /* CocoaLumberjackSwift in Frameworks */,
-				F927ED65260F917D00EAB8E3 /* Gzip in Frameworks */,
 				F9171D5F2900FCFB002868C7 /* SnapKit in Frameworks */,
 				0A41EE192A630FEA0066444C /* SwiftProtobuf in Frameworks */,
 				499C76132931A781003160FB /* BiliNetwork in Frameworks */,
@@ -124,7 +122,6 @@
 			packageProductDependencies = (
 				F9B5736D260F652C00771ED5 /* Alamofire */,
 				F9B57377260F6BB400771ED5 /* SwiftyJSON */,
-				F927ED64260F917D00EAB8E3 /* Gzip */,
 				F927ED9E2610B5C300EAB8E3 /* Kingfisher */,
 				F9171D5E2900FCFB002868C7 /* SnapKit */,
 				49078E46291BEA2400F556BD /* PocketSVG */,
@@ -169,7 +166,6 @@
 			packageReferences = (
 				F9B5736C260F652C00771ED5 /* XCRemoteSwiftPackageReference "Alamofire" */,
 				F9B57376260F6BB400771ED5 /* XCRemoteSwiftPackageReference "SwiftyJSON" */,
-				F927ED63260F917D00EAB8E3 /* XCRemoteSwiftPackageReference "GzipSwift" */,
 				F927ED9D2610B5C300EAB8E3 /* XCRemoteSwiftPackageReference "Kingfisher" */,
 				F9171D5D2900FCFB002868C7 /* XCRemoteSwiftPackageReference "SnapKit" */,
 				49078E45291BEA2400F556BD /* XCRemoteSwiftPackageReference "PocketSVG" */,
@@ -480,14 +476,6 @@
 				minimumVersion = 5.0.0;
 			};
 		};
-		F927ED63260F917D00EAB8E3 /* XCRemoteSwiftPackageReference "GzipSwift" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/1024jp/GzipSwift";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 5.1.1;
-			};
-		};
 		F927ED9D2610B5C300EAB8E3 /* XCRemoteSwiftPackageReference "Kingfisher" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/onevcat/Kingfisher.git";
@@ -559,11 +547,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = F9171D5D2900FCFB002868C7 /* XCRemoteSwiftPackageReference "SnapKit" */;
 			productName = SnapKit;
-		};
-		F927ED64260F917D00EAB8E3 /* Gzip */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = F927ED63260F917D00EAB8E3 /* XCRemoteSwiftPackageReference "GzipSwift" */;
-			productName = Gzip;
 		};
 		F927ED9E2610B5C300EAB8E3 /* Kingfisher */ = {
 			isa = XCSwiftPackageProductDependency;

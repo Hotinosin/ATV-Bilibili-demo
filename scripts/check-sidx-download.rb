@@ -16,9 +16,11 @@ worker = Thread.new do
       path = header.lines.first.split[1]
       status = path == '/ignored' ? 200 : 206
       range = path == '/wrong-range' ? '20-23' : '10-13'
+      total = { '/invalid-total' => '12', '/unknown-total' => '*' }.fetch(path, '100')
+      encoding = path == '/encoded' ? "Content-Encoding: gzip\r\n" : ''
       data = path == '/short' ? 'ab' : (path == '/overflow' ? 'abcde' : 'abcd')
       length = path == '/overflow' ? '' : "Content-Length: #{data.bytesize}\r\n"
-      socket.write("HTTP/1.1 #{status} OK\r\n#{length}Content-Range: bytes #{range}/100\r\nConnection: close\r\n\r\n#{data}")
+      socket.write("HTTP/1.1 #{status} OK\r\n#{length}#{encoding}Content-Range: bytes #{range}/#{total}\r\nConnection: close\r\n\r\n#{data}")
     rescue Errno::EPIPE, Errno::ECONNRESET
     ensure
       socket.close
@@ -36,8 +38,10 @@ swift = <<~SWIFT
       static func main() async throws {
           let base = "http://127.0.0.1:#{port}"
           let good = try await Probe.downloadIndex(url: URL(string: base + "/good")!, range: "10-13")
-          assert(good == Data("abcd".utf8))
-          for path in ["ignored", "wrong-range", "short", "overflow"] {
+          assert(good?.bytes == Data("abcd".utf8) && good?.totalLength == 100)
+          let unknown = try await Probe.downloadIndex(url: URL(string: base + "/unknown-total")!, range: "10-13")
+          assert(unknown?.bytes == Data("abcd".utf8) && unknown?.totalLength == nil)
+          for path in ["ignored", "wrong-range", "short", "overflow", "invalid-total", "encoded"] {
               let result = try await Probe.downloadIndex(url: URL(string: base + "/" + path)!, range: "10-13")
               assert(result == nil)
           }
@@ -51,7 +55,8 @@ swift = <<~SWIFT
 SWIFT
 begin
   Dir.mktmpdir('sidx-download') do |dir|
-    output, status = Open3.capture2e('swiftc', '-swift-version', '6', '-parse-as-library', '-module-cache-path', '/tmp/atv-sidx-check', '-o', "#{dir}/check", '-', stdin_data: swift)
+    transport = File.read("#{root}/BilibiliLive/Component/Player/MediaRangeTransport.swift")
+    output, status = Open3.capture2e('swiftc', '-swift-version', '6', '-parse-as-library', '-module-cache-path', '/tmp/atv-sidx-check', '-o', "#{dir}/check", '-', stdin_data: transport + "\n" + swift)
     abort output unless status.success?
     output, status = Open3.capture2e("#{dir}/check")
     puts output

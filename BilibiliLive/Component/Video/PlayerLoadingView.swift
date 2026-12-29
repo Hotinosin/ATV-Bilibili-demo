@@ -127,16 +127,16 @@ struct PlayerLoadingView: View {
     }
 }
 
-@MainActor final class PlayerLoadingHost: UIHostingController<PlayerLoadingView> {
+@MainActor final class PlayerLoadingHost: UIViewController {
     let state = PlayerLoadingState()
+    private lazy var coverHost = UIHostingController(rootView: PlayerLoadingView(state: state))
     private let blurView = UIVisualEffectView()
     private let shadeView = UIView()
     private let indicator = UIActivityIndicatorView(style: .large)
     private var indicatorObservation: AnyCancellable?
 
     init(parent: UIViewController, overlay: UIView, image: UIImage? = nil, url: URL?, isExpanded: Bool = true) {
-        super.init(rootView: PlayerLoadingView(state: state))
-        safeAreaRegions = []
+        super.init(nibName: nil, bundle: nil)
         state.isExpanded = isExpanded
         state.show(image: image, url: url)
         // AVKit owns the overlay; its view and child-controller hierarchy must agree.
@@ -157,6 +157,14 @@ struct PlayerLoadingView: View {
         ])
         didMove(toParent: owner)
         overlay.layoutIfNeeded()
+        // Keep UIKit effects outside SwiftUI's managed rendering hierarchy.
+        coverHost.safeAreaRegions = []
+        addChild(coverHost)
+        coverHost.view.frame = view.bounds
+        coverHost.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        coverHost.view.isUserInteractionEnabled = false
+        view.addSubview(coverHost.view)
+        coverHost.didMove(toParent: self)
         for layer in [blurView, shadeView] {
             layer.frame = view.bounds
             layer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -226,6 +234,8 @@ struct PlayerLoadingView: View {
         removeFromParent()
         view.translatesAutoresizingMaskIntoConstraints = true
         view.frame = frame
+        // UIKit inserts its full-screen transition container after this view.
+        view.layer.zPosition = 1
         window.addSubview(view)
     }
 
@@ -244,6 +254,7 @@ struct PlayerLoadingView: View {
         ])
         didMove(toParent: parent)
         parent.view.layoutIfNeeded()
+        view.layer.zPosition = 0
     }
 
     func fadeOut() {

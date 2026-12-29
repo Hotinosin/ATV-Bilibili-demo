@@ -25,7 +25,8 @@ enum PlayerMediaFactory {
                         startSeconds: Int? = nil,
                         maxQuality: Int? = nil,
                         streamIndex: Int? = nil,
-                        preferredHost: String? = nil) async throws -> PreparedPlayerMedia
+                        preferredHost: String? = nil,
+                        transportMode: MediaTransportMode = .direct) async throws -> PreparedPlayerMedia
     {
         let playURL = URL(string: BilibiliVideoResourceLoaderDelegate.URLs.play)!
         let headers: [String: String] = [
@@ -38,9 +39,10 @@ enum PlayerMediaFactory {
                              aid: aid,
                              maxQuality: maxQuality,
                              streamIndex: streamIndex,
-                             preferredHost: preferredHost)
+                             preferredHost: preferredHost,
+                             transportMode: transportMode)
         guard delegate.httpPort > 0 else {
-            throw "没有符合画质、编码偏好的可用视频流，或播放代理启动失败"
+            throw delegate.startupError ?? "播放代理启动失败：未取得本地监听端口"
         }
         asset.resourceLoader.setDelegate(delegate, queue: DispatchQueue(label: "loader.\(aid).\(UUID().uuidString)"))
         try Task.checkCancellation()
@@ -86,6 +88,7 @@ actor PlayerMediaWarmupManager {
     private var disablesAV1 = Settings.disableAV1
     private var qualityLimit = Settings.mediaQuality.qn
     private var audioPreferences = Settings.audioPreferences
+    private var multiCDNEnabled = Settings.multiCDNEnabled
 
     init(playContextCache: PlayContextCache) {
         self.playContextCache = playContextCache
@@ -100,79 +103,87 @@ actor PlayerMediaWarmupManager {
 
     func preparedMedia(for playInfo: PlayInfo, warmSegments: Bool = false) async throws -> PreparedPlayerMedia {
         if accountMID != AccountManager.currentToken?.mid || preferredCodec != Settings.videoCodecPreference || disablesAV1 != Settings.disableAV1 ||
-            qualityLimit != Settings.mediaQuality.qn || audioPreferences != Settings.audioPreferences {
+            qualityLimit != Settings.mediaQuality.qn || audioPreferences != Settings.audioPreferences ||
+            multiCDNEnabled != Settings.multiCDNEnabled {
             cancelAll()
             accountMID = AccountManager.currentToken?.mid
             preferredCodec = Settings.videoCodecPreference
             disablesAV1 = Settings.disableAV1
             qualityLimit = Settings.mediaQuality.qn
             audioPreferences = Settings.audioPreferences
+            multiCDNEnabled = Settings.multiCDNEnabled
         }
+        let transportMode: MediaTransportMode = multiCDNEnabled ? .accelerated : .direct
         let generation = cancellationGeneration
         let resolvedPlayInfo = try await PlayInfoResolver.resolve(playInfo)
         try Task.checkCancellation()
         guard cancellationGeneration == generation else { throw CancellationError() }
-        let key = resolvedPlayInfo.sequenceKey + ".resume.\(resolvedPlayInfo.playTimeInSecond ?? -1)"
-        if let date = preparedAt[key], Date().timeIntervalSince(date) >= 60 {
-            prepared[key] = nil
-            preparedAt[key] = nil
-        }
-        if let cached = prepared[key] {
-            touch(key)
-            return cached
-        }
-        if let entry = inFlight[key] {
-            return try await resolve(entry, for: key, generation: generation)
-        }
-
-        let token = UUID()
-        let task = Task<PreparedPlayerMedia, Error> {
-            try Task.checkCancellation()
-            let snapshot = try await playContextCache.context(for: resolvedPlayInfo, mode: .regular)
-            try Task.checkCancellation()
-            return try await PlayerMediaFactory.prepare(
-                aid: resolvedPlayInfo.aid,
-                urlInfo: snapshot.videoPlayURLInfo,
-                playerInfo: snapshot.playerInfo,
-                startSeconds: nil
-            )
-        }
-
-        let entry = InFlightEntry(token: token, task: task)
-        inFlight[key] = entry
-        let media = try await resolve(entry, for: key, generation: generation)
-        if warmSegments {
-            let snapshot = try await playContextCache.context(for: resolvedPlayInfo, mode: .regular)
+        let key = resolvedPlayInfo.sequenceKey + ".resume.\(resolvedPlayInfo.playTimeInSecond ?? -1).transport.\(transportMode)"
+        while true {
             try Task.checkCancellation()
             guard cancellationGeneration == generation else { throw CancellationError() }
-            let seconds = resolvedPlayInfo.lastPlayCid == resolvedPlayInfo.cid && resolvedPlayInfo.playTimeInSecond != nil
-                ? resolvedPlayInfo.playTimeInSecond ?? 0
-                : (snapshot.playerInfo?.last_play_cid == resolvedPlayInfo.cid ? snapshot.playerInfo?.playTimeInSecond ?? 0 : 0)
-            // Publish playable media first so foreground playback never waits for segment warming.
-            await media.delegate.prewarmSegments(at: seconds)
+            if let date = preparedAt[key], Date().timeIntervalSince(date) >= 60 {
+                removePrepared(key)
+            }
+            if let cached = prepared[key], cached.delegate.isMediaTransportActive {
+                if warmSegments { touch(key) } else { removePrepared(key) }
+                return cached
+            }
+            removePrepared(key)
+            let entry: InFlightEntry
+            if let pending = inFlight[key] {
+                entry = pending
+            } else {
+                let task = Task<PreparedPlayerMedia, Error> {
+                    try Task.checkCancellation()
+                    let snapshot = try await playContextCache.context(for: resolvedPlayInfo, mode: .regular)
+                    try Task.checkCancellation()
+                    return try await PlayerMediaFactory.prepare(
+                        aid: resolvedPlayInfo.aid,
+                        urlInfo: snapshot.videoPlayURLInfo,
+                        playerInfo: snapshot.playerInfo,
+                        startSeconds: nil,
+                        transportMode: transportMode
+                    )
+                }
+                entry = InFlightEntry(token: UUID(), task: task)
+                inFlight[key] = entry
+            }
+
+            // Another foreground waiter may have claimed this task's result already.
+            guard let media = try await resolve(entry, for: key, generation: generation, claim: !warmSegments) else { continue }
+            if warmSegments {
+                let snapshot = try await playContextCache.context(for: resolvedPlayInfo, mode: .regular)
+                try Task.checkCancellation()
+                guard cancellationGeneration == generation else { throw CancellationError() }
+                let seconds = resolvedPlayInfo.lastPlayCid == resolvedPlayInfo.cid && resolvedPlayInfo.playTimeInSecond != nil
+                    ? resolvedPlayInfo.playTimeInSecond ?? 0
+                    : (snapshot.playerInfo?.last_play_cid == resolvedPlayInfo.cid ? snapshot.playerInfo?.playTimeInSecond ?? 0 : 0)
+                // Publish playable media first so foreground playback never waits for segment warming.
+                await media.delegate.prewarmSegments(at: seconds)
+            }
+            return media
         }
-        return media
     }
 
-    private func resolve(_ entry: InFlightEntry, for key: String, generation: Int) async throws -> PreparedPlayerMedia {
+    private func resolve(_ entry: InFlightEntry, for key: String, generation: Int, claim: Bool) async throws -> PreparedPlayerMedia? {
         do {
             let media = try await entry.task.value
             guard cancellationGeneration == generation else { throw CancellationError() }
-            if let cached = prepared[key] {
-                try Task.checkCancellation()
+            if inFlight[key]?.token == entry.token {
+                guard media.delegate.isMediaTransportActive else { throw CancellationError() }
+                inFlight[key] = nil
+                prepared[key] = media
+                preparedAt[key] = Date()
                 touch(key)
-                return cached
+                trimToCapacity()
             }
-            guard inFlight[key]?.token == entry.token else {
-                throw CancellationError()
-            }
-            inFlight[key] = nil
-            prepared[key] = media
-            preparedAt[key] = Date()
-            touch(key)
-            trimToCapacity()
             try Task.checkCancellation()
-            return media
+            // Preloading may warm a claimed resource, but must never publish it again.
+            if !claim { return media }
+            guard let cached = prepared[key], cached.delegate.isMediaTransportActive else { return nil }
+            removePrepared(key)
+            return cached
         } catch {
             if inFlight[key]?.token == entry.token {
                 inFlight[key] = nil
@@ -195,11 +206,15 @@ actor PlayerMediaWarmupManager {
         accessOrder.append(key)
     }
 
+    private func removePrepared(_ key: String) {
+        prepared[key] = nil
+        preparedAt[key] = nil
+        accessOrder.removeAll { $0 == key }
+    }
+
     private func trimToCapacity() {
         while prepared.count > maxPreparedEntries, let key = accessOrder.first {
-            accessOrder.removeFirst()
-            prepared[key] = nil
-            preparedAt[key] = nil
+            removePrepared(key)
         }
     }
 }

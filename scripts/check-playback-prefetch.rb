@@ -13,6 +13,13 @@ abort 'FAIL: warmup must include the default audio index only' unless loader.inc
 abort 'FAIL: warmup completion must reject invalidated generations before cache reuse' unless warmup.match?(/entry\.task\.value\s+guard cancellationGeneration == generation/m)
 abort 'FAIL: focus prefetch must be delayed and exclude non-video identities' unless feed.include?('milliseconds(750)') && feed.include?('record.aid > 0') && feed.include?('identity != self.prefetchIdentity')
 abort 'FAIL: detail must pass shared preparation into playback' unless detail.include?('playContextCache: isBangumi ? nil : prefetchCache') && detail.include?('mediaWarmupManager: isBangumi ? nil : prefetchMedia')
+detail_cleanup = detail[/@objc private func clearMediaWarmup\(\).*?(?=\n    private func)/m]
+abort 'FAIL: cleanup must not cancel cache requests owned by a loading detail or a pending/presented player' unless detail_cleanup&.match?(/guard fetchTask == nil, pendingPlaybackController == nil, presentedViewController == nil else \{ return \}.*Task \{ await media\?\.cancelAll\(\); await cache\.cancelAll\(\) \}/m)
+abort 'FAIL: idle cleanup must detach caches before scheduling cancellation' unless detail_cleanup.match?(/let cache = prefetchCache.*prefetchCache = PlayContextCache\(\).*prefetchMedia = PlayerMediaWarmupManager\(playContextCache: prefetchCache\).*Task/m)
+detail_play = detail[/private func actionPlay\(\).*?(?=\n    private func actionLike)/m]
+abort 'FAIL: playback must protect its shared requests before loading and until presented in both branches' unless detail_play&.match?(/pendingPlaybackController = player.*player\.loadViewIfNeeded\(\).*if directPlayPending, !directPlayPresentationReady \{\s*return\s*\}/m) &&
+  detail_play.scan(/present\(player, animated: false\) \{ player.adoptEntranceLoading\(\) \}\s*(?:self\.)?pendingPlaybackController = nil/).length == 2
+abort 'FAIL: dismissal must cancel pending playback before cleaning up its caches' unless detail.match?(/override func viewDidDisappear.*?pendingPlaybackController\?\.stopPlayback\(\)\s*pendingPlaybackController = nil\s*clearMediaWarmup\(\)/m)
 abort 'FAIL: refresh must detach the old preparation scope' unless feed.match?(/func reloadData\(\).*?clearPrefetch\(\)/m) && feed.include?('prefetchCache = PlayContextCache()')
 abort 'FAIL: focus changes must preserve the bounded cache' if feed[/collectionVC.onFocusedData.*?(?=NotificationCenter.default.addObserver)/m].include?('self.clearPrefetch()')
 abort 'FAIL: foreground cache misses must skip segment preloading' unless warmup.include?('warmSegments: Bool = false') && warmup.include?('startSeconds: nil') && warmup.include?('preparedMedia(for: playInfo, warmSegments: true)') && warmup.match?(/let media = try await resolve.*if warmSegments.*await media.delegate.prewarmSegments/m)
@@ -138,6 +145,8 @@ end
 puts 'PASS: focus dwell, shared handoff, TTL, pressure cleanup and capacity source contracts'
 warmup_fixture = <<~'SWIFT'
   import Foundation
+  import Synchronization
+  enum MediaTransportMode: Hashable, Sendable { case direct, proxy, accelerated }
   struct PlayInfo: Sendable {
       let aid: Int
       var cid: Int? { aid }
@@ -158,6 +167,8 @@ warmup_fixture = <<~'SWIFT'
       static var audioPreferences: [String] { [] }
       static var videoCodecPreference: Bool { false }
       static var disableAV1: Bool { false }
+      static let acceleration = Mutex(false)
+      static var multiCDNEnabled: Bool { acceleration.withLock { $0 } }
   }
   enum PlayContextMode { case regular }
   struct WarmupPlayerInfo: Sendable { let last_play_cid: Int; let playTimeInSecond: Int }
@@ -170,11 +181,21 @@ warmup_fixture = <<~'SWIFT'
   actor SegmentProbe {
       static let shared = SegmentProbe()
       var pending: CheckedContinuation<Void, Never>?
-      func warm() async { await withCheckedContinuation { pending = $0 } }
+      var shouldBlock = false
+      var calls = 0
+      func block() { shouldBlock = true }
+      func warm() async {
+          calls += 1
+          if shouldBlock { await withCheckedContinuation { pending = $0 } }
+      }
+      func count() -> Int { calls }
       func started() -> Bool { pending != nil }
-      func finish() { pending?.resume(); pending = nil }
+      func finish() { shouldBlock = false; pending?.resume(); pending = nil }
   }
-  struct WarmDelegate: Sendable {
+  final class WarmDelegate: Sendable {
+      private let active = Mutex(true)
+      var isMediaTransportActive: Bool { active.withLock { $0 } }
+      func stop() { active.withLock { $0 = false } }
       func prewarmSegments(at seconds: Int) async { await SegmentProbe.shared.warm() }
   }
   final class PreparedPlayerMedia: Sendable { let delegate = WarmDelegate() }
@@ -188,7 +209,7 @@ warmup_fixture = <<~'SWIFT'
       func finish(_ index: Int) { pending[index].resume(returning: PreparedPlayerMedia()) }
   }
   enum PlayerMediaFactory {
-      static func prepare(aid: Int, urlInfo: Int, playerInfo: WarmupPlayerInfo?, startSeconds: Int?) async throws -> PreparedPlayerMedia {
+      static func prepare(aid: Int, urlInfo: Int, playerInfo: WarmupPlayerInfo?, startSeconds: Int?, transportMode: MediaTransportMode) async throws -> PreparedPlayerMedia {
           await PreparationProbe.shared.prepare()
       }
   }
@@ -197,6 +218,7 @@ warmup_tests = <<~'SWIFT'
   extension PlayerMediaWarmupManager {
       func pendingCount() -> Int { inFlight.count }
       func preparedCount() -> Int { prepared.count }
+      func cachedMedia() -> PreparedPlayerMedia? { prepared.values.first }
   }
   @main struct WarmupCheck {
       static func waitFor(_ count: Int) async throws {
@@ -204,31 +226,62 @@ warmup_tests = <<~'SWIFT'
               if await PreparationProbe.shared.count() == count { return }
               try await Task.sleep(for: .milliseconds(5))
           }
-          fatalError("Preparation did not start")
+          fatalError("Expected preparation \(count) did not start (foreground resources may still be shared)")
+      }
+      static func prepare(_ manager: PlayerMediaWarmupManager, aid: Int) async throws -> PreparedPlayerMedia {
+          let index = await PreparationProbe.shared.count()
+          let task = Task { try await manager.preparedMedia(for: PlayInfo(aid: aid)) }
+          try await waitFor(index + 1)
+          await PreparationProbe.shared.finish(index)
+          return try await task.value
+      }
+      static func preload(_ manager: PlayerMediaWarmupManager, aid: Int) async throws {
+          let index = await PreparationProbe.shared.count()
+          let task = Task { await manager.preload(playInfo: PlayInfo(aid: aid)) }
+          try await waitFor(index + 1)
+          await PreparationProbe.shared.finish(index)
+          await task.value
       }
       static func main() async throws {
-          let manager = PlayerMediaWarmupManager(playContextCache: PlayContextCache())
-          let info = PlayInfo(aid: 1)
-          let old = Task { try await manager.preparedMedia(for: info) }
+          let owners = PlayerMediaWarmupManager(playContextCache: PlayContextCache())
+          let firstOwner = Task { try await owners.preparedMedia(for: PlayInfo(aid: 99)) }
+          let secondOwner = Task { try await owners.preparedMedia(for: PlayInfo(aid: 99)) }
           try await waitFor(1)
-          await manager.cancelAll()
-          let fresh = Task { try await manager.preparedMedia(for: info) }
+          await PreparationProbe.shared.finish(0)
           try await waitFor(2)
           await PreparationProbe.shared.finish(1)
+          let firstOwned = try await firstOwner.value
+          let secondOwned = try await secondOwner.value
+          assert(firstOwned !== secondOwned, "Foreground owners must not share prepared resources")
+          firstOwned.delegate.stop()
+          assert(secondOwned.delegate.isMediaTransportActive, "One owner's teardown must not stop another owner")
+          await owners.cancelAll()
+          assert(secondOwned.delegate.isMediaTransportActive, "Cache cleanup must not stop a claimed resource")
+          print("PASS: concurrent foreground owners have independent transport lifetimes")
+
+          let manager = PlayerMediaWarmupManager(playContextCache: PlayContextCache())
+          let info = PlayInfo(aid: 1)
+          let base = await PreparationProbe.shared.count()
+          let old = Task { try await manager.preparedMedia(for: info) }
+          try await waitFor(base + 1)
+          await manager.cancelAll()
+          let fresh = Task { try await manager.preparedMedia(for: info) }
+          try await waitFor(base + 2)
+          await PreparationProbe.shared.finish(base + 1)
           let newMedia = try await fresh.value
-          await PreparationProbe.shared.finish(0)
+          await PreparationProbe.shared.finish(base)
           do {
               _ = try await old.value
               fatalError("Invalidated warmup returned a new generation's media")
           } catch is CancellationError { }
-          let reused = try await manager.preparedMedia(for: info)
-          assert(reused === newMedia)
-          let count = await PreparationProbe.shared.count()
-          assert(count == 2)
+          let retainedAfterClaim = await manager.preparedCount()
+          assert(retainedAfterClaim == 0, "Claimed resources must leave the preparation cache")
+          assert(newMedia.delegate.isMediaTransportActive)
+          let cancelIndex = await PreparationProbe.shared.count()
           let cancelled = Task { try await manager.preparedMedia(for: PlayInfo(aid: 2)) }
-          try await waitFor(3)
+          try await waitFor(cancelIndex + 1)
           cancelled.cancel()
-          await PreparationProbe.shared.finish(2)
+          await PreparationProbe.shared.finish(cancelIndex)
           do {
               _ = try await cancelled.value
               fatalError("Cancelled waiter succeeded")
@@ -237,34 +290,77 @@ warmup_tests = <<~'SWIFT'
           assert(pending == 0, "Completed preparation must leave the bounded in-flight set")
           _ = try await manager.preparedMedia(for: PlayInfo(aid: 2))
           let finalCount = await PreparationProbe.shared.count()
-          assert(finalCount == 3, "Cancelling a waiter must not discard shared preparation")
-          let background = Task { try await manager.preparedMedia(for: PlayInfo(aid: 3), warmSegments: true) }
-          try await waitFor(4)
-          await PreparationProbe.shared.finish(3)
+          assert(finalCount == cancelIndex + 1, "Cancelling a waiter must not discard unclaimed preparation")
+
+          try await preload(manager, aid: 4)
+          let unclaimed = await manager.cachedMedia()!
+          let beforeRepeat = await PreparationProbe.shared.count()
+          let warmBeforeRepeat = await SegmentProbe.shared.count()
+          await manager.preload(playInfo: PlayInfo(aid: 4))
+          let afterRepeat = await PreparationProbe.shared.count()
+          let warmAfterRepeat = await SegmentProbe.shared.count()
+          assert(beforeRepeat == afterRepeat && warmBeforeRepeat == warmAfterRepeat, "Repeated preloads must reuse unclaimed media without repeating segment warming")
+          let claimed = try await manager.preparedMedia(for: PlayInfo(aid: 4))
+          assert(claimed === unclaimed, "Preload must not consume the foreground claim")
+          let replacementOwner = try await prepare(manager, aid: 4)
+          assert(replacementOwner !== claimed, "A second foreground owner must prepare independently")
+          claimed.delegate.stop()
+          assert(replacementOwner.delegate.isMediaTransportActive)
+          print("PASS: repeated preloads reuse unclaimed media; foreground claims are exclusive")
+
+          await SegmentProbe.shared.block()
+          let backgroundIndex = await PreparationProbe.shared.count()
+          let background = Task { await manager.preload(playInfo: PlayInfo(aid: 3)) }
+          try await waitFor(backgroundIndex + 1)
+          await PreparationProbe.shared.finish(backgroundIndex)
           for _ in 0..<200 {
               if await SegmentProbe.shared.started() { break }
               try await Task.sleep(for: .milliseconds(5))
           }
           let warmingStarted = await SegmentProbe.shared.started()
           assert(warmingStarted, "Background warming must start")
+          let warmingMedia = await manager.cachedMedia()!
+          let deadline = Task {
+              try await Task.sleep(for: .seconds(2))
+              fatalError("Foreground waited for background segment warming")
+          }
           let foreground = try await manager.preparedMedia(for: PlayInfo(aid: 3))
+          deadline.cancel()
+          assert(foreground === warmingMedia, "Foreground must claim media before segment warming completes")
           await SegmentProbe.shared.finish()
-          let warmed = try await background.value
-          assert(foreground === warmed, "Foreground must reuse media before background segment warming completes")
+          await background.value
+          let afterWarming = await manager.preparedCount()
+          assert(afterWarming == 0, "Finishing segment warming must not republish claimed media")
+          let warmingCalls = await SegmentProbe.shared.count()
+          _ = try await prepare(manager, aid: 3)
+          let afterForegroundMiss = await SegmentProbe.shared.count()
+          assert(warmingCalls == afterForegroundMiss, "Foreground misses must not warm segments")
+          print("PASS: foreground does not wait for segment warming, which cannot republish claimed media")
+
           for aid in 10..<16 {
-              let before = await PreparationProbe.shared.count()
-              let task = Task { try await manager.preparedMedia(for: PlayInfo(aid: aid)) }
-              try await waitFor(before + 1)
-              await PreparationProbe.shared.finish(before)
-              _ = try await task.value
+              try await preload(manager, aid: aid)
               let retained = await manager.preparedCount()
               assert(retained <= 4, "Prepared media capacity exceeded")
           }
+          let atCapacity = await manager.preparedCount()
+          assert(atCapacity == 4, "Unclaimed media must remain cached up to capacity")
+          try await preload(manager, aid: 10)
           await manager.cancelAll()
           let retained = await manager.preparedCount()
           let inProgress = await manager.pendingCount()
           assert(retained == 0 && inProgress == 0, "Scope cleanup must release every entry")
-          print("PASS: actual warmup manager rejects stale completion and reuses current media")
+          try await preload(manager, aid: 1)
+          let stopped = await manager.cachedMedia()!
+          stopped.delegate.stop()
+          let replacementMedia = try await prepare(manager, aid: 1)
+          assert(replacementMedia !== stopped, "Stopped loopback resources must not be reused")
+          try await preload(manager, aid: 1)
+          let directCached = await manager.cachedMedia()!
+          Settings.acceleration.withLock { $0 = true }
+          let acceleratedMedia = try await prepare(manager, aid: 1)
+          assert(acceleratedMedia !== directCached, "Transport preference changes must invalidate prepared media")
+          assert(replacementMedia.delegate.isMediaTransportActive, "Preference invalidation must not close claimed media")
+          print("PASS: stale/cancelled completion, bounded cache eviction, stopped-resource and transport-preference invalidation")
       }
   }
 SWIFT

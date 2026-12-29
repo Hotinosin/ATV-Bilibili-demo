@@ -1,3 +1,5 @@
+// ## [2026-12-30]
+// - Save renewed and bootstrapped cookies only for the owning account.
 import Foundation
 import Security
 import SwiftyJSON
@@ -134,7 +136,7 @@ final class AccountManager {
             account.token = token
             account.lastActiveAt = Date()
             if let cookies {
-                account.cookies = cookies.map(StoredCookie.init)
+                account.cookies = StoredCookie.merging(account.cookies, updates: cookies.map(StoredCookie.init))
             }
         }
         guard persistAll() else { return }
@@ -177,6 +179,16 @@ final class AccountManager {
             account.cookies = cookies
         }
         persistAll()
+    }
+
+    func saveIndexCookies(_ updates: [StoredCookie], for token: LoginToken) {
+        guard !updates.isEmpty, ensureCredentials(), activeAccount?.token == token else { return }
+        updateAccount(mid: token.mid) { account in
+            account.cookies = StoredCookie.merging(account.cookies, updates: updates)
+        }
+        guard persistAll() else { return }
+        let jar = CookieHandler.shared
+        jar.replaceCookies(with: StoredCookie.merging(jar.currentStoredCookies(), updates: updates))
     }
 
     @discardableResult

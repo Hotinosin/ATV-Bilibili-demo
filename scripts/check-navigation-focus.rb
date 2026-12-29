@@ -9,7 +9,11 @@ abort 'FAIL: all directions and focus entry must reach the hover cache' unless p
 abort 'FAIL: picker must remain the SDK segmented picker' unless picker.include?('.pickerStyle(.segmented)')
 focus_method = tabs[/    override func shouldUpdateFocus\(.*?(?=    func focusTopTabs)/m]
 finder = tabs[/    private func nativePicker\(.*?(?=    override func shouldUpdateFocus)/m]
-abort 'FAIL: production focus method/finder missing' unless focus_method && finder
+handoff = tabs[/    private func focusImmersiveContent\(\).*?(?=    override func viewDidLoad)/m]
+empty_submissions = tabs[/    private var emptySubmissions: FollowsViewController\? \{.*?\n    }/m]
+submission_source = File.read("#{root}/BilibiliLive/Module/ViewController/FollowsViewController.swift")
+continue_action = submission_source[/    var hasEmptyContinueAction: Bool \{.*?\n    }/m]
+abort 'FAIL: production focus method/finder missing' unless focus_method && finder && handoff
 abort 'FAIL: populated feed must support downward tab handoff' unless tabs.include?('private var currentFeed: FeedCollectionViewController?') && tabs.include?('feed.focusCurrentItem()') && focus_method.include?('currentFeed?.displayDatas.isEmpty == false')
 abort 'FAIL: selected index cannot substitute for hover focus' if (focus_method + finder).include?('tabsState.selected') || (focus_method + finder).include?('selectedSegmentIndex')
 abort 'FAIL: boundary must compare actual hover with its preceding sample' unless finder.include?('view.isFocused, let title = view.accessibilityLabel') && finder.include?('previous == current') && finder.include?('current == picker.titleForSegment(at: 0)')
@@ -77,6 +81,9 @@ swift = <<~SWIFT
   @MainActor final class UIFocusSystem {
       static let system = UIFocusSystem()
       var focusedItem: UIView?
+      weak var requestedTarget: UIViewController?
+      func requestFocusUpdate(to target: UIViewController) { requestedTarget = target }
+      func updateFocusIfNeeded() {}
       static func focusSystem(for view: UIView) -> UIFocusSystem? { system }
   }
   @MainActor final class FocusToMenuView: UIView {}
@@ -86,14 +93,28 @@ swift = <<~SWIFT
       let nextFocusedView: UIView?
   }
   @MainActor class UIViewController {
+      weak var parent: UIViewController?
+      let view = UIView()
       var children: [UIViewController] = []
+      func setNeedsFocusUpdate() {}
+      func updateFocusIfNeeded() {}
       func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool { true }
   }
   @MainActor final class FeedCollectionViewController: UIViewController {
       var displayDatas: [Int] = []
+      var showHeader = false
+      func focusCurrentItem() {}
   }
-  @MainActor final class FeedFlowBrowserViewController: UIViewController {}
-  @MainActor final class CategoryViewController: UIViewController {}
+  @MainActor final class FeedFlowBrowserViewController: UIViewController { func requestListFocus() {} }
+  @MainActor final class FollowingDynamicsViewController: UIViewController {
+      var focusRequests = 0
+      func requestListFocus() { focusRequests += 1 }
+  }
+  @MainActor final class CategoryViewController: UIViewController { func focusDrawer() {} }
+  @MainActor final class FollowsViewController: UIViewController {
+      let collectionVC = FeedCollectionViewController()
+      #{continue_action}
+  }
   @MainActor final class SegmentViewController: UIViewController {
       var segmentedControl: UIView?
       let contentView = UIView()
@@ -103,8 +124,10 @@ swift = <<~SWIFT
       }
       private var cachedHoveredTitle: String?
       private var hoverSyncGeneration = 0
+      private var prefersContentFocus = false
       func focusTopTabs() {}
-      func focusImmersiveContent() {}
+      #{empty_submissions}
+      #{handoff}
       #{finder}
       func fixturePicker(in view: UIView) -> UISegmentedControl? { nativePicker(in: view) }
       func fixtureMove(_ direction: MoveCommandDirection) { handlePickerMove(direction) }
@@ -199,6 +222,10 @@ swift = <<~SWIFT
           UIFocusSystem.system.focusedItem = sidebar
           controller.fixtureMove(.down)
           assert(controller.fixtureCached == nil)
+          let dynamics = FollowingDynamicsViewController()
+          controller.currentViewController = dynamics
+          controller.fixtureMove(.down)
+          assert(dynamics.focusRequests == 1, "Dynamics supports Down even without a hovered segment title")
           controller.fixtureMove(.left)
           assert(notices.count == 3, "stale descendants outside picker cannot exit")
           UIFocusSystem.system.focusedItem = picker
@@ -222,6 +249,23 @@ swift = <<~SWIFT
           assert(!move(.down, first, nil), "a single left-aligned card gets explicit downward handoff")
           assert(move(.down, first, sidebar), "an SDK content candidate is not overridden")
           await drain()
+          let submissions = FollowsViewController()
+          submissions.children = [submissions.collectionVC]
+          controller.currentViewController = submissions
+          let system = UIFocusSystem.system
+          assert(move(.down, first, nil), "an empty submissions tab without Continue retains SDK routing")
+          submissions.collectionVC.showHeader = true
+          assert(!move(.down, first, nil), "Down must enter zero-card submissions when Continue is visible")
+          await drain()
+          assert(system.requestedTarget === submissions.collectionVC, "the grid hosting Continue is the explicit target")
+          system.requestedTarget = nil
+          controller.fixtureMove(.down)
+          assert(system.requestedTarget === submissions.collectionVC, "Down command fallback must also enter empty submissions")
+          system.requestedTarget = nil
+          submissions.collectionVC.displayDatas = [1]
+          assert(move(.down, first, sidebar), "populated submissions keep the normal grid focus path")
+          assert(system.requestedTarget == nil)
+          print("PASS: explicit Down and command fallback reach the zero-card submission Continue target")
           print("PASS: Swift6 extracted production hover cache; entry/return, all directions, SDK post-move sampling, stable boundary, cancellation of deferred samples and fail-closed cases")
       }
   }

@@ -3,6 +3,9 @@
 //  BilibiliLive
 //
 //  Created by yicheng on 2024/5/13.
+//  ## [2026-12-30]
+//  - Keep the live line menu synchronized with the stream candidates.
+//  - Load and retain bounded history for the active broadcast.
 //
 
 import Alamofire
@@ -32,6 +35,10 @@ class LivePlayerViewModel {
 
     private var loadTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
+    private var historyTask: Task<Void, Never>?
+    let history = LiveDanmuHistory()
+    private let historyAccount = AccountManager.currentToken?.mid
+    private var broadcastStart: Int64?
     private var stopped = false
 
     func stop() {
@@ -41,6 +48,13 @@ class LivePlayerViewModel {
         retryTask?.cancel()
         loadTask = nil
         retryTask = nil
+        historyTask?.cancel()
+        historyTask = nil
+        if let historyAccount, let broadcastStart {
+            let entries = history.entries
+            let room = roomID
+            Task { await LiveDanmuHistoryCache.shared.save(entries, account: historyAccount, room: room, start: broadcastStart) }
+        }
         danMuProvider?.stop()
         onPluginReady = nil
         onError = nil
@@ -51,6 +65,7 @@ class LivePlayerViewModel {
 
     private let playPlugin = URLPlayPlugin(referer: Keys.liveReferer, isLive: true)
     private let debugPlugin = DebugPlugin()
+    private weak var linePlugin: LineCandidatesPlugin?
 
     func start() {
         guard !stopped, loadTask == nil else { return }
@@ -71,9 +86,10 @@ class LivePlayerViewModel {
 
                 let danmu = await initDanmu()
                 try Task.checkCancellation()
-                let linePlugin = LineCandidatesPlugin(candidates: playInfos) { [weak self] url in
-                    self?.playPlugin.play(urlString: url)
+                let linePlugin = LineCandidatesPlugin(candidates: allPlayInfos) { [weak self] url in
+                    self?.selectLine(url)
                 }
+                self.linePlugin = linePlugin
                 self.onPluginReady?(danmu + [linePlugin])
 
                 if let info = await fetchDespInfo() {
@@ -130,6 +146,14 @@ class LivePlayerViewModel {
         return "\(allPlayInfos.first?.formate ?? "") \(allPlayInfos.first?.current_qn ?? 0) retry:\(retryCount)"
     }
 
+    private func selectLine(_ url: String) {
+        guard !stopped, let selected = allPlayInfos.first(where: { $0.url == url }) else { return }
+        retryTask?.cancel()
+        retryCount = 0
+        playInfos = [selected] + allPlayInfos.filter { $0.url != url }
+        playPlugin.play(urlString: url)
+    }
+
     func fetchDespInfo() async -> WebRequest.LiveRoomInfo? {
         return try? await WebRequest.requestLiveBaseInfo(roomID: roomID)
     }
@@ -149,15 +173,16 @@ class LivePlayerViewModel {
             throw LiveError.noLiving
         }
         roomID = info.room_id
+        broadcastStart = LiveDanmuHistory.broadcastStart(info.live_time)
     }
 
     private func initPlayer() async throws {
         allPlayInfos = []
 
-        let streams = try await WebRequest.requestLiveStreams(roomID: roomID)
+        let payload = try await WebRequest.requestLiveStreams(roomID: roomID)
         try Task.checkCancellation()
 
-        for stream in streams {
+        for stream in payload.stream {
             for content in stream.format {
                 let formate = content.formatName
                 let codecs = content.codec
@@ -168,7 +193,15 @@ class LivePlayerViewModel {
                         let host = url_info.host
                         let extra = url_info.extra
                         let url = "\(host)\(baseUrl)\(extra)"
-                        let playInfo = LivePlayUrlInfo(formate: formate, url: url, current_qn: qn, codec_name: codec.codecName)
+                        guard let address = URL(string: url), ["https", "http"].contains(address.scheme ?? ""),
+                              address.host != nil else { continue }
+                        let description = payload.g_qn_desc?.first { $0.qn == qn }?.desc
+                        let range = StreamMenuLabels.dynamicRange(dolby: qn == 30000 || (codec.dolbyType ?? 0) > 0,
+                                                                  hdr: (codec.hdrType ?? 0) > 0 || codec.hdrQn == qn)
+                        let height = codec.mediaInfo?.height.flatMap { $0 > 0 ? "\($0)p" : nil }
+                        let tags = [description ?? "画质 \(qn)", height, codec.mediaInfo?.frameRate, range]
+                        let playInfo = LivePlayUrlInfo(formate: formate, url: url, current_qn: qn,
+                                                       codec_name: codec.codecName, tags: tags.compactMap { $0 })
                         allPlayInfos.append(playInfo)
                     }
                 }
@@ -184,6 +217,7 @@ class LivePlayerViewModel {
 
         Logger.debug("all info arry:\(playInfos)")
         playInfos = allPlayInfos
+        linePlugin?.updateCandidates(allPlayInfos)
         try await playFirstInfo()
     }
 
@@ -203,6 +237,8 @@ class LivePlayerViewModel {
     @MainActor private func initDanmu() async -> [CommonPlayerPlugin] {
         guard !Task.isCancelled, !stopped else { return [] }
         danMuProvider = LiveDanMuProvider(roomID: roomID, removeDup: Settings.enableDanmuRemoveDup)
+        danMuProvider?.history = history
+        loadHistory()
         let danmuPlugin = DanmuViewPlugin(provider: danMuProvider!)
 
         try? await danMuProvider?.start()
@@ -214,6 +250,24 @@ class LivePlayerViewModel {
 
         return plugins
     }
+
+    private func loadHistory() {
+        let room = roomID
+        let start = broadcastStart
+        let account = historyAccount
+        let generation = VideoActionAccount.sessionGeneration
+        historyTask = Task { [weak self] in
+            if let account, let start {
+                let cached = await LiveDanmuHistoryCache.shared.load(account: account, room: room, start: start)
+                guard !Task.isCancelled, VideoActionAccount.sessionGeneration == generation else { return }
+                self?.history.merge(cached)
+            }
+            guard !Task.isCancelled, VideoActionAccount.sessionGeneration == generation,
+                  let entries = try? await WebRequest.requestLiveDanmuHistory(roomID: room),
+                  !Task.isCancelled, VideoActionAccount.sessionGeneration == generation else { return }
+            self?.history.merge(entries.filter { entry in start.map { $0 <= entry.time } ?? true })
+        }
+    }
 }
 
 struct LivePlayUrlInfo {
@@ -221,6 +275,25 @@ struct LivePlayUrlInfo {
     let url: String
     let current_qn: Int?
     let codec_name: String?
+    let tags: [String]
+}
+
+struct LiveStreamPayload: Codable {
+    let stream: [LiveStream]
+    let g_qn_desc: [Quality]?
+
+    enum CodingKeys: String, CodingKey { case stream, g_qn_desc }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        stream = try values.decode([LiveStream].self, forKey: .stream)
+        g_qn_desc = try? values.decode([Quality].self, forKey: .g_qn_desc)
+    }
+
+    struct Quality: Codable {
+        let qn: Int
+        let desc: String?
+    }
 }
 
 extension WebRequest.EndPoint {
@@ -246,36 +319,40 @@ extension WebRequest {
     struct LiveRoomInit: Codable {
         var live_status: Int
         var room_id: Int
+        var live_time: String?
     }
 
     static func requestLiveRoomInit(roomID: Int) async throws -> LiveRoomInit {
         return try await request(url: EndPoint.liveRoomInfo, parameters: ["id": roomID])
     }
 
-    static func requestLiveStreams(roomID: Int) async throws -> [LiveStream] {
+    static func requestLiveStreams(roomID: Int) async throws -> LiveStreamPayload {
         struct LiveRoomStreamInfo: Codable {
             let playurl_info: PlayUrlInfo
 
             struct PlayUrlInfo: Codable {
-                let playurl: PlayUrl
-            }
-
-            struct PlayUrl: Codable {
-                let cid: Int
-                let stream: [LiveStream]
+                let playurl: LiveStreamPayload
             }
         }
-        let info: LiveRoomStreamInfo = try await request(url: EndPoint.liveRoomStream,
-                                                         parameters: ["room_id": roomID,
-                                                                      "protocol": "1",
-                                                                      "format": "0,1,2",
-                                                                      "codec": "0,1",
-                                                                      "qn": "10000",
-                                                                      "platform": "web",
-                                                                      "ptype": "8",
-                                                                      "dolby": "5",
-                                                                      "panorama": 1])
-        return info.playurl_info.playurl.stream
+        func fetch(quality: String) async throws -> LiveStreamPayload {
+            let info: LiveRoomStreamInfo = try await request(url: EndPoint.liveRoomStream,
+                                                             parameters: ["room_id": roomID,
+                                                                          "protocol": "1",
+                                                                          "format": "0,1,2",
+                                                                          "codec": "0,1",
+                                                                          "qn": quality,
+                                                                          "platform": "web",
+                                                                          "ptype": "8",
+                                                                          "dolby": "5",
+                                                                          "panorama": 1])
+            return info.playurl_info.playurl
+        }
+        if let enhanced = try? await fetch(quality: "30000"),
+           enhanced.stream.contains(where: { $0.format.contains { $0.codec.contains { !$0.urlInfo.isEmpty } } }) {
+            return enhanced
+        }
+        try Task.checkCancellation()
+        return try await fetch(quality: "10000")
     }
 }
 
@@ -286,7 +363,7 @@ struct LiveStream: Codable {
     struct Format: Codable {
         let formatName: String
         let codec: [Codec]
-        let masterurl: String
+        let masterurl: String?
 
         enum CodingKeys: String, CodingKey {
             case formatName = "format_name"
@@ -299,12 +376,48 @@ struct LiveStream: Codable {
             let codecName: String
             let currentQn: Int
             let baseurl: String
+            let hdrQn: Int?
+            let hdrType: Int?
+            let dolbyType: Int?
+            let mediaInfo: MediaInfo?
 
             enum CodingKeys: String, CodingKey {
                 case urlInfo = "url_info"
                 case codecName = "codec_name"
                 case currentQn = "current_qn"
                 case baseurl = "base_url"
+                case hdrQn = "hdr_qn"
+                case hdrType = "hdr_type"
+                case dolbyType = "dolby_type"
+                case mediaInfo = "media_info"
+            }
+
+            init(from decoder: Decoder) throws {
+                let values = try decoder.container(keyedBy: CodingKeys.self)
+                urlInfo = try values.decode([URLInfo].self, forKey: .urlInfo)
+                codecName = try values.decode(String.self, forKey: .codecName)
+                currentQn = try values.decode(Int.self, forKey: .currentQn)
+                baseurl = try values.decode(String.self, forKey: .baseurl)
+                hdrQn = try? values.decode(Int.self, forKey: .hdrQn)
+                hdrType = try? values.decode(Int.self, forKey: .hdrType)
+                dolbyType = try? values.decode(Int.self, forKey: .dolbyType)
+                mediaInfo = try? values.decode(MediaInfo.self, forKey: .mediaInfo)
+            }
+
+            struct MediaInfo: Codable {
+                let height: Int?
+                let fps: String?
+
+                enum CodingKeys: String, CodingKey { case height, fps }
+
+                init(from decoder: Decoder) throws {
+                    let values = try decoder.container(keyedBy: CodingKeys.self)
+                    height = try? values.decode(Int.self, forKey: .height)
+                    fps = (try? values.decode(String.self, forKey: .fps))
+                        ?? (try? values.decode(Double.self, forKey: .fps)).map { String($0) }
+                }
+
+                var frameRate: String? { StreamMenuLabels.frameRate(fps) }
             }
 
             struct URLInfo: Codable {

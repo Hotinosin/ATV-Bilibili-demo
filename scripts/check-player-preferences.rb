@@ -23,13 +23,11 @@ end
 codec = settings[/enum VideoCodecPreference:.*?\n\}/m]
 abort 'Missing persisted codec preference' unless codec && settings.include?('Settings.videoCodecPreference')
 loader = File.read("#{root}/BilibiliLive/Component/Player/BilibiliVideoResourceLoaderDelegate.swift")
-selection = loader.lines.find { |line| line.include?('videos = Settings.videoCodecPreference.select(from: videos, codec: { $0.codecs })') }
-abort 'Missing codec fallback policy' unless selection
+selection = loader[/extension VideoPlayURLInfo\.DashInfo \{.*?^\}/m]
+abort 'Missing shared stream selection' unless selection
 cdn_selection = File.read("#{root}/BilibiliLive/Component/Video/Plugins/BVideoPlayPlugin.swift")
-abort 'CDN probes must match the fixed codec policy' unless cdn_selection.include?('videos = Settings.videoCodecPreference.select(from: videos, codec: { $0.codecs })') && !cdn_selection.include?('let videosMap = Dictionary(grouping: videos')
+abort 'Playback and CDN probes must share stream selection' unless [loader, cdn_selection].all? { |source| source.include?('info.dash.preferredVideo(maxQuality: maxQuality, streamIndex: streamIndex)') }
 Tempfile.create(['codec-preference', '.swift']) do |file|
-  fixed_selection = loader[/            let qualityLimit = Settings.mediaQuality.qn.*?videos = selected.map \{ \[\$0\] \} \?\? \[\]/m]
-  abort 'Missing fixed stream selection' unless fixed_selection
   file.write "import Foundation\n#{quality_types}\n#{codec}\n"
   file.write <<~SWIFT
     assert(VideoCodecPreference.avc.matches("avc1.640033"))
@@ -42,12 +40,18 @@ Tempfile.create(['codec-preference', '.swift']) do |file|
     enum Settings {
         static var videoCodecPreference = VideoCodecPreference.automatic
         static var mediaQuality = MediaQualityEnum.highest
+        static var disableAV1 = false
     }
-    struct Stream { let id: Int; let codecs: String; var bandwidth: Int = 1 }
+    enum VideoPlayURLInfo {
+        struct DashInfo {
+            struct DashMediaInfo: Equatable { let id: Int; let codecs: String; var bandwidth: Int = 1 }
+            let video: [DashMediaInfo]
+        }
+    }
+    typealias Stream = VideoPlayURLInfo.DashInfo.DashMediaInfo
+    #{selection}
     func select(_ input: [Stream]) -> [Stream] {
-        var videos = input
-        #{selection}
-        return videos
+        Settings.videoCodecPreference.select(from: input, codec: { $0.codecs })
     }
     let streams = [Stream(id: 120, codecs: "hvc1"), Stream(id: 80, codecs: "avc1"), Stream(id: 80, codecs: "av01")]
     Settings.videoCodecPreference = .avc
@@ -60,18 +64,37 @@ Tempfile.create(['codec-preference', '.swift']) do |file|
     assert(select(streams).count == 3)
     assert(select([]).isEmpty)
     func fixed(_ input: [Stream]) -> [Stream] {
-        var videos = select(input)
-        #{fixed_selection}
-        return videos
+        VideoPlayURLInfo.DashInfo(video: input).preferredVideo().map { [$0] } ?? []
     }
     assert(fixed(streams).map(\\.id) == [120])
     Settings.mediaQuality = .quality_1080p_standard
     assert(fixed(streams).map(\\.id) == [80])
     Settings.videoCodecPreference = .hevc
-    assert(fixed(streams).isEmpty)
+    assert(fixed(streams).map(\\.codecs) == ["avc1"], "HEVC above the quality ceiling must not hide playable AVC")
     Settings.mediaQuality = .highest
     assert(fixed(streams).map(\\.codecs) == ["hvc1"])
     assert(fixed([]).isEmpty)
+    let dash = VideoPlayURLInfo.DashInfo(video: streams)
+    assert(dash.preferredVideo(maxQuality: 80)?.codecs == "avc1", "exact quality must also allow codec fallback")
+    assert(dash.preferredVideo(maxQuality: 125) == nil, "an unavailable manual quality must not play an unrelated stream")
+    Settings.mediaQuality = .quality_480p
+    assert(dash.preferredVideo(streamIndex: 0)?.codecs == "hvc1", "manual stream overrides saved preferences")
+    assert(dash.preferredVideo(streamIndex: -1) == nil)
+    assert(dash.preferredVideo(streamIndex: 99) == nil)
+    Settings.mediaQuality = .quality_1080p_standard
+    Settings.videoCodecPreference = .av1
+    Settings.disableAV1 = true
+    assert(fixed(streams).map(\\.codecs) == ["avc1"], "disabled AV1 falls back to AVC")
+    assert(dash.preferredVideo(maxQuality: 80, streamIndex: 2)?.codecs == "avc1")
+    assert(fixed([Stream(id: 80, codecs: "av01")]).isEmpty, "never re-enable forbidden AV1")
+    let sameCodec = [Stream(id: 80, codecs: "avc1", bandwidth: 100), Stream(id: 80, codecs: "avc1", bandwidth: 200)]
+    assert(fixed(sameCodec).first?.bandwidth == 200)
+    // Public playurl response for BV1sP4A6HE5c, without account privileges.
+    let reportedVideo = [Stream(id: 32, codecs: "avc1.64001F", bandwidth: 416292), Stream(id: 16, codecs: "avc1.64001E", bandwidth: 264846)]
+    for preference in VideoCodecPreference.allCases {
+        Settings.videoCodecPreference = preference
+        assert(fixed(reportedVideo).first?.id == 32, "returned AVC must play regardless of saved codec preference")
+    }
   SWIFT
   file.flush
   abort 'Codec checks failed' unless system('swift', '-module-cache-path', '/tmp/atv-player-module-cache', file.path)
@@ -91,7 +114,7 @@ loader = File.read("#{root}/BilibiliLive/Component/Player/BilibiliVideoResourceL
 abort 'All audio streams must be exposed' unless loader.include?('for audio in audios') && loader.include?('Hi-Res FLAC')
 puts 'Player preference checks passed'
 quality = File.read("#{root}/BilibiliLive/Component/Video/Plugins/BVideoQualityPlugin.swift")
-abort 'Default playback must expose a single fixed video stream, not adaptive fallbacks' unless loader.include?('videos = selected.map { [$0] } ?? []') && !loader.include?('fallbackVideos') && !loader.include?('emergencyVideos') && loader.include?('guard !videos.isEmpty')
+abort 'Default playback must expose a single fixed video stream, not adaptive fallbacks' unless loader.include?('streamIndex: streamIndex).map { [$0] } ?? []') && !loader.include?('fallbackVideos') && !loader.include?('emergencyVideos') && loader.include?('guard !videos.isEmpty')
 abort 'Preferences must use available stream qualities/codecs' unless quality.include?('sortedQualityIds.compactMap') && quality.include?('availableQualities.contains { codec.matches($0.codec) }') && quality.include?('groupedQualities[quality.qn]')
 abort 'AV1 actions must update in place' unless quality.include?('action.attributes.insert(.hidden)') && quality.include?('action.attributes.remove(.hidden)')
 abort 'Both AV1 preference and stream actions must be tracked' unless quality.scan('av1Actions.append(action)').count == 2

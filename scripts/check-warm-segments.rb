@@ -6,7 +6,7 @@ root = File.expand_path('..', __dir__)
 source = File.read("#{root}/BilibiliLive/Component/Player/BilibiliVideoResourceLoaderDelegate.swift")
 abort 'FAIL: playback proxy startup silently discards errors' if source.include?('try? httpServer.start')
 abort 'FAIL: playback proxy failure must stop the server, reset the port and log the error' unless
-  source.match?(/catch \{\s*httpServer\.stop\(\)\s*httpPort = 0\s*Logger\.warn\("\[playback-proxy\] startup failed:/)
+  source.match?(/catch \{\s*httpServer\.stop\(\)\s*httpPort = 0\s*startupError = [^\n]+\s*Logger\.warn\("\[playback-proxy\] startup failed:/)
 def method_source(source, signature)
   start = source.index(signature) or abort "Missing #{signature}"
   brace = source.index('{', start)

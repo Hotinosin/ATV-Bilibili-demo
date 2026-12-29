@@ -1,3 +1,5 @@
+# ## [2026-12-30]
+# - Test one registration and reject a web bootstrap completion after disappearance.
 require 'open3'
 
 source = File.read(File.expand_path('../BilibiliLive/LoginViewController.swift', __dir__))
@@ -16,12 +18,19 @@ swift = <<~SWIFT
       static func verifyLoginQR(code: String, _ callback: @escaping (State) -> Void) { validation.append(callback) }
   }
   @MainActor final class AccountManager {
+      struct Account { let token: String }
       static let shared = AccountManager()
+      static var currentToken: String?
       var registrations = 0
-      func registerAccount(token: String, cookies: String, isCurrent: () -> Bool, _ callback: (Result<Bool, NSError>) -> Void) {
+      func registerAccount(token: String, cookies: String, isCurrent: () -> Bool, _ callback: (Result<Account, NSError>) -> Void) {
           guard isCurrent() else { return }
-          registrations += 1; callback(.success(true))
+          registrations += 1; Self.currentToken = token
+          callback(.success(Account(token: token)))
       }
+  }
+  @MainActor enum WebRequest {
+      static var pending: (() -> Void)?
+      static func requestIndex(completion: @escaping () -> Void) { pending = completion }
   }
   @MainActor final class AppDelegate {
       static let shared = AppDelegate()
@@ -62,6 +71,17 @@ swift = <<~SWIFT
           probe.startValidationTimer()
           probe.timer!.fire()
           assert(probe.timer == nil && ApiRequest.validation.count == 1)
+          probe.finalLevel = 200
+          probe.startValidationTimer()
+          probe.timer!.fire()
+          ApiRequest.validation[1](.success("new", "cookies"))
+          ApiRequest.validation[1](.success("new", "cookies"))
+          ApiRequest.validation[1](.expire)
+          assert(AccountManager.shared.registrations == 1 && ApiRequest.qr.count == 2)
+          assert(AppDelegate.shared.navigations == 0)
+          probe.viewWillDisappear(false)
+          WebRequest.pending?()
+          assert(AppDelegate.shared.navigations == 0)
           print("PASS: actual login lifecycle rejects stale callbacks, replaces timers and stops at expiry")
       }
   }

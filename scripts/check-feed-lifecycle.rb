@@ -8,6 +8,7 @@ cleanup = source[/    override func viewDidDisappear.*?\n    }/m].sub('override 
 cleanup = cleanup.lines.reject { |line| line.include?('super.viewDidDisappear') }.join
 swift = <<~SWIFT
   import Foundation
+  @MainActor enum VideoActionAccount { static var sessionGeneration = UUID() }
   @MainActor final class Feed {
       var isLoading = false
       var items: [Int] = []
@@ -92,12 +93,25 @@ swift = <<~SWIFT
           p.viewDidDisappear(false)
           await pending?.value
           assert(p.refreshTask == nil && !p.reloading && p.alerts == 1)
+          let oldItems = p.collectionVC.items
+          p.isBeingDismissed = false
+          p.reloadData()
+          await Task.yield()
+          VideoActionAccount.sessionGeneration = UUID()
+          while p.refreshTask != nil { await Task.yield() }
+          assert(p.collectionVC.items == oldItems && p.alerts == 1, "old-account refresh is discarded")
+          p.loadMore()
+          await Task.yield()
+          VideoActionAccount.sessionGeneration = UUID()
+          await p.paginationTask?.value
+          assert(p.collectionVC.items == oldItems && p.paginationTask == nil && !p.collectionVC.isLoading,
+                 "old-account pagination is discarded and releases loading")
           print("PASS: production feed methods recover failed pagination, serialize refresh, reject cancelled pages and preserve successful refresh time")
       }
   }
 SWIFT
 Dir.mktmpdir('feed-lifecycle-') do |dir|
-  output, status = Open3.capture2e('xcrun', 'swiftc', '-swift-version', '6', '-parse-as-library', '-o', "#{dir}/check", '-', stdin_data: swift)
+  output, status = Open3.capture2e('xcrun', 'swiftc', '-swift-version', '6', '-parse-as-library', '-module-cache-path', "#{dir}/cache", '-o', "#{dir}/check", '-', stdin_data: swift)
   puts output unless output.empty?
   abort 'FAIL: compilation' unless status.success?
   output, status = Open3.capture2e("#{dir}/check")

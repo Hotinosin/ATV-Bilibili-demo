@@ -5,6 +5,8 @@
 //  Created by yicheng on 2024/5/23.
 //
 
+// ## [2026-12-30]
+// - Drive the quality menu checkmark from the installed media stream.
 import Combine
 import UIKit
 
@@ -416,6 +418,7 @@ class VideoPlayerViewModel {
                 await playplugin?.switchQuality(to: qualityId, streamIndex: streamIndex)
             }
         }
+        playplugin.onVideoStreamInstalled = { [weak qualitySelector] in qualitySelector?.setInstalledStream($0) }
         qualitySelector.onContinuousPlayChange = { [weak playlist] enabled in
             playlist?.automaticallyPlaysNext = !hasCollection || enabled
         }

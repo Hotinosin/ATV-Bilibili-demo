@@ -27,6 +27,8 @@ protocol CommonPlayerPlugin: NSObject {
     func playerDidEnd(player: AVPlayer)
     func playerDidStall(player: AVPlayer)
     func playerDidFail(player: AVPlayer)
+    func tryRecoverFromFailure(player: AVPlayer) -> Bool
+    func handlesPlaybackStall(player: AVPlayer) -> Bool
     func playerDidCleanUp(player: AVPlayer)
 }
 
@@ -40,6 +42,8 @@ extension CommonPlayerPlugin {
     func playerDidEnd(player: AVPlayer) {}
     func playerDidStall(player: AVPlayer) {}
     func playerDidFail(player: AVPlayer) {}
+    func tryRecoverFromFailure(player: AVPlayer) -> Bool { false }
+    func handlesPlaybackStall(player: AVPlayer) -> Bool { false }
     func playerDidCleanUp(player: AVPlayer) {}
 
     func playerDidLoad(playerVC: AVPlayerViewController) {}
